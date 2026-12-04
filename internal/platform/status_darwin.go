@@ -714,6 +714,34 @@ static int DKSTIsWebOrDOMElement(AXUIElementRef element) {
     return isWeb;
 }
 
+static int DKSTIsFocusedElementWebOrDOMForPID(pid_t pid) {
+    @autoreleasepool {
+        if (pid <= 0 || pid == getpid()) {
+            return 0;
+        }
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        if (app == NULL) {
+            return 0;
+        }
+        DKSTSetAXTimeout(app);
+
+        AXUIElementRef focused = NULL;
+        AXError focusedError = AXUIElementCopyAttributeValue(
+            app,
+            kAXFocusedUIElementAttribute,
+            (CFTypeRef *)&focused
+        );
+        CFRelease(app);
+        if (focusedError != kAXErrorSuccess || focused == NULL) {
+            return 0;
+        }
+        DKSTSetAXTimeout(focused);
+        int isWeb = DKSTIsWebOrDOMElement(focused);
+        CFRelease(focused);
+        return isWeb;
+    }
+}
+
 static int DKSTReplaceTextByAccessibilityForPID(pid_t pid, const char *replacement) {
     @autoreleasepool {
         if (pid <= 0 || pid == getpid() || replacement == NULL) {
@@ -929,6 +957,14 @@ func selectedTextFromProcess(processID int) (string, error) {
 		return selectedText()
 	}
 	pid := C.pid_t(processID)
+	// Web/Electron editors often flatten paragraph breaks in kAXSelectedTextAttribute;
+	// prefer Cmd+C first so original line and paragraph breaks are preserved accurately.
+	if C.DKSTIsFocusedElementWebOrDOMForPID(pid) == 1 {
+		if selected := cString(C.DKSTSelectedTextByCopyShortcutForPID(pid)); strings.TrimSpace(selected) != "" {
+			return selected, nil
+		}
+		return cString(C.DKSTSelectedTextByAccessibilityForPID(pid)), nil
+	}
 	if selected := cString(C.DKSTSelectedTextByAccessibilityForPID(pid)); strings.TrimSpace(selected) != "" {
 		return selected, nil
 	}

@@ -44,6 +44,7 @@ var editableSelectionSystemPromptLines = []string{
 	"Examples: Edit this -> FORCE_REPLACE. Translate -> REPLACE. Explain -> ANSWER.",
 	"ANSWER language: use instruction's language unless requested; foreign-language selection, context, document, or history never changes it.",
 	"REPLACE language: use requested target; translation uses its target; otherwise preserve the selected content's language.",
+	"Preserve original line breaks and paragraph breaks unless the instruction explicitly asks to merge or restructure them.",
 	"Preserve syntax, delimiters, whitespace, formatting, and code fences unless task changes them.",
 	`Return exactly one valid JSON object with this schema: {"mode":"FORCE_REPLACE|REPLACE|ANSWER","content":"completed content"}.`,
 	"Encode line breaks and special characters in content as valid JSON.",

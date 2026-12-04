@@ -44,6 +44,7 @@ func TestPromptContractUsesCompactModeSpecificInstructions(t *testing.T) {
 		"foreign-language selection",
 		"REPLACE language",
 		"otherwise preserve the selected content's language",
+		"Preserve original line breaks and paragraph breaks",
 		"exactly one valid JSON object",
 		`{"mode":"FORCE_REPLACE|REPLACE|ANSWER","content":"completed content"}`,
 		"never repeat FORCE_REPLACE, REPLACE, or ANSWER inside content",
