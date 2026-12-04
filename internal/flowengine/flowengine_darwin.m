@@ -64,10 +64,12 @@ static CGEventRef DKSTKeyboardCallback(CGEventTapProxy proxy, CGEventType type, 
         return event;
     }
 
-    NSString *text = [NSString stringWithCharacters:chars length:length];
-    const char *utf8 = [text UTF8String];
-    if (utf8 != NULL) {
-        DKSTKeyboardInput((char *)utf8, 0);
+    @autoreleasepool {
+        NSString *text = [NSString stringWithCharacters:chars length:length];
+        const char *utf8 = [text UTF8String];
+        if (utf8 != NULL) {
+            DKSTKeyboardInput((char *)utf8, 0);
+        }
     }
     return event;
 }
@@ -175,10 +177,12 @@ void DKSTTypeText(const char *ctext) {
 char *DKSTClipboardText(void) {
     __block char *result = strdup("");
     void (^readPasteboard)(void) = ^{
-        NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
-        NSString *text = [pasteboard stringForType:NSPasteboardTypeString] ?: @"";
-        free(result);
-        result = strdup([text UTF8String]);
+        @autoreleasepool {
+            NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+            NSString *text = [pasteboard stringForType:NSPasteboardTypeString] ?: @"";
+            free(result);
+            result = strdup([text UTF8String]);
+        }
     };
 
     if ([NSThread isMainThread]) {
@@ -189,33 +193,75 @@ char *DKSTClipboardText(void) {
     return result;
 }
 
-static void DKSTPostPasteShortcut(void) {
-    CGEventRef down = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)9, true);
-    CGEventRef up = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)9, false);
-    CGEventSetFlags(down, kCGEventFlagMaskCommand);
-    CGEventSetFlags(up, kCGEventFlagMaskCommand);
-    DKSTPostSyntheticEvent(down);
-    DKSTPostSyntheticEvent(up);
-    CFRelease(down);
-    CFRelease(up);
+static void DKSTPostPasteEvent(pid_t targetPID, CGEventRef event) {
+    CGEventSetIntegerValueField(event, kCGEventSourceUserData, dkstSyntheticInputMarker);
+    // Deliver the chord to the application, bypassing HID modifier/IME
+    // processing which can reinterpret the V event as ordinary text.
+    CGEventPostToPid(targetPID, event);
+}
+
+static void DKSTPostPasteShortcut(pid_t targetPID) {
+    if (targetPID <= 0) {
+        return;
+    }
+    // A flag on V alone is not a complete shortcut for every target/IME.
+    // Keep synthetic modifier state separate from physical typing and send
+    // the full chord, including Command-up so later text is not modified.
+    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    if (source == NULL) {
+        return;
+    }
+    CGEventRef commandDown = CGEventCreateKeyboardEvent(source, (CGKeyCode)55, true);
+    CGEventRef down = CGEventCreateKeyboardEvent(source, (CGKeyCode)9, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(source, (CGKeyCode)9, false);
+    CGEventRef commandUp = CGEventCreateKeyboardEvent(source, (CGKeyCode)55, false);
+    if (commandDown != NULL && down != NULL && up != NULL && commandUp != NULL) {
+        CGEventSetFlags(commandDown, kCGEventFlagMaskCommand);
+        CGEventSetFlags(down, kCGEventFlagMaskCommand);
+        CGEventSetFlags(up, kCGEventFlagMaskCommand);
+        CGEventSetFlags(commandUp, 0);
+        DKSTPostPasteEvent(targetPID, commandDown);
+        usleep(10000);
+        DKSTPostPasteEvent(targetPID, down);
+        usleep(20000);
+        DKSTPostPasteEvent(targetPID, up);
+        usleep(10000);
+        DKSTPostPasteEvent(targetPID, commandUp);
+    }
+    if (commandDown != NULL) CFRelease(commandDown);
+    if (down != NULL) CFRelease(down);
+    if (up != NULL) CFRelease(up);
+    if (commandUp != NULL) CFRelease(commandUp);
+    CFRelease(source);
 }
 
 void DKSTPasteText(const char *ctext) {
     @autoreleasepool {
         NSString *text = [NSString stringWithUTF8String:ctext ?: ""];
-        void (^writePasteboard)(void) = ^{
-            NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
-            [pasteboard clearContents];
-            [pasteboard setString:text forType:NSPasteboardTypeString];
+        __block pid_t targetPID = 0;
+        // Perform NSPasteboard and NSWorkspace queries on the main thread,
+        // but post the synthetic Cmd+V chord (with usleep delays) off the main
+        // thread so the event tap runloop is never stalled.
+        void (^preparePaste)(void) = ^{
+            @autoreleasepool {
+                targetPID = [[[NSWorkspace sharedWorkspace] frontmostApplication] processIdentifier];
+                if (targetPID <= 0) {
+                    return;
+                }
+                NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+                [pasteboard clearContents];
+                [pasteboard setString:text forType:NSPasteboardTypeString];
+            }
         };
 
         if ([NSThread isMainThread]) {
-            writePasteboard();
+            preparePaste();
         } else {
-            dispatch_sync(dispatch_get_main_queue(), writePasteboard);
+            dispatch_sync(dispatch_get_main_queue(), preparePaste);
         }
-
-        DKSTPostPasteShortcut();
+        if (targetPID > 0) {
+            DKSTPostPasteShortcut(targetPID);
+        }
     }
 }
 

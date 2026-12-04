@@ -101,10 +101,11 @@ func OpenDefault() (*Store, error) {
 }
 
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite3", path+"?_foreign_keys=on&_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", path+"?_foreign_keys=on&_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL")
 	if err != nil {
 		return nil, err
 	}
+	db.SetMaxOpenConns(1)
 
 	store := &Store{db: db}
 	hadSnippetTable, err := store.tableExists("snippets")
@@ -325,9 +326,15 @@ func (s *Store) Dashboard() (DashboardStats, error) {
 		return DashboardStats{}, err
 	}
 
-	today := time.Now().Format("2006-01-02")
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM usage_logs WHERE date(expanded_at) = date(?)", today).
-		Scan(&stats.TodayExpansions); err != nil {
+	now := time.Now()
+	today := now.Format("2006-01-02")
+	localStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	localEnd := localStart.AddDate(0, 0, 1)
+	if err := s.db.QueryRow(
+		"SELECT COUNT(*) FROM usage_logs WHERE expanded_at >= ? AND expanded_at < ?",
+		localStart.UTC().Format(time.RFC3339),
+		localEnd.UTC().Format(time.RFC3339),
+	).Scan(&stats.TodayExpansions); err != nil {
 		return DashboardStats{}, err
 	}
 	if err := s.db.QueryRow("SELECT COALESCE(count, 0) FROM typing_stats WHERE date = ?", today).
@@ -819,6 +826,8 @@ func (s *Store) migrate() error {
 			expanded_at TEXT NOT NULL,
 			FOREIGN KEY(snippet_id) REFERENCES snippets(id) ON DELETE CASCADE
 		);
+
+		CREATE INDEX IF NOT EXISTS idx_usage_logs_expanded_at ON usage_logs(expanded_at);
 
 		CREATE TABLE IF NOT EXISTS typing_stats (
 			date TEXT PRIMARY KEY,

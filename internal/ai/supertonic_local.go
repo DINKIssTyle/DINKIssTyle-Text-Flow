@@ -14,6 +14,7 @@ import (
 	"io"
 	"math"
 	"math/rand"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -200,10 +201,16 @@ func LoadVoiceStyle(path string) (*Style, error) {
 
 	ttlSize := 1
 	for _, dim := range ttlDims {
+		if dim <= 0 {
+			return nil, fmt.Errorf("invalid TTL style dimension: %d", dim)
+		}
 		ttlSize *= int(dim)
 	}
 	dpSize := 1
 	for _, dim := range dpDims {
+		if dim <= 0 {
+			return nil, fmt.Errorf("invalid DP style dimension: %d", dim)
+		}
 		dpSize *= int(dim)
 	}
 
@@ -212,6 +219,9 @@ func LoadVoiceStyle(path string) (*Style, error) {
 	for _, batch := range styleData.StyleTTL.Data {
 		for _, row := range batch {
 			for _, val := range row {
+				if idx >= len(ttlFlat) {
+					return nil, errors.New("voice style TTL data exceeds declared dimensions")
+				}
 				ttlFlat[idx] = float32(val)
 				idx++
 			}
@@ -223,6 +233,9 @@ func LoadVoiceStyle(path string) (*Style, error) {
 	for _, batch := range styleData.StyleDP.Data {
 		for _, row := range batch {
 			for _, val := range row {
+				if idx >= len(dpFlat) {
+					return nil, errors.New("voice style DP data exceeds declared dimensions")
+				}
 				dpFlat[idx] = float32(val)
 				idx++
 			}
@@ -261,8 +274,8 @@ type SupertonicEngine struct {
 }
 
 var (
-	ortOnce    sync.Once
-	ortInitErr error
+	ortMu          sync.Mutex
+	ortInitialized bool
 )
 
 const onnxRuntimeVersion = "1.18.1"
@@ -317,17 +330,22 @@ func onnxRuntimeArchitecture(amd64Name, arm64Name string) (string, error) {
 }
 
 func InitONNXRuntime(supertonicDir string) error {
-	ortOnce.Do(func() {
-		asset, err := currentONNXRuntimeAsset()
-		if err != nil {
-			ortInitErr = err
-			return
-		}
-		libraryPath := filepath.Join(supertonicDir, "runtime", asset.libraryName)
-		ort.SetSharedLibraryPath(libraryPath)
-		ortInitErr = ort.InitializeEnvironment()
-	})
-	return ortInitErr
+	ortMu.Lock()
+	defer ortMu.Unlock()
+	if ortInitialized {
+		return nil
+	}
+	asset, err := currentONNXRuntimeAsset()
+	if err != nil {
+		return err
+	}
+	libraryPath := filepath.Join(supertonicDir, "runtime", asset.libraryName)
+	ort.SetSharedLibraryPath(libraryPath)
+	if err := ort.InitializeEnvironment(); err != nil {
+		return err
+	}
+	ortInitialized = true
+	return nil
 }
 
 func LoadSupertonicEngine(supertonicDir string) (*SupertonicEngine, error) {
@@ -477,36 +495,55 @@ func (tts *SupertonicEngine) inferContext(ctx context.Context, textList []string
 
 	// Process text
 	textIDs, textMask := tts.textProcessor.Call(textList, langList)
+	if speed <= 0 || math.IsNaN(float64(speed)) || math.IsInf(float64(speed), 0) {
+		return nil, nil, fmt.Errorf("invalid TTS speed: %v", speed)
+	}
+	if totalStep <= 0 {
+		return nil, nil, fmt.Errorf("invalid TTS step count: %d", totalStep)
+	}
+
 	textIDsShape := []int64{int64(bsz), int64(len(textIDs[0]))}
 	textMaskShape := []int64{int64(bsz), 1, int64(len(textMask[0][0]))}
 
-	textIDsTensor := IntArrayToTensor(textIDs, textIDsShape)
+	textIDsTensor, err := IntArrayToTensor(textIDs, textIDsShape)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create text IDs tensor: %w", err)
+	}
 	defer textIDsTensor.Destroy()
-	textMaskTensor := ArrayToTensor(textMask, textMaskShape)
+	textMaskTensor, err := ArrayToTensor(textMask, textMaskShape)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create text mask tensor: %w", err)
+	}
 	defer textMaskTensor.Destroy()
 
 	// Predict duration
 	dpOutputs := []ort.Value{nil}
-	err := tts.dpOrt.Run(
+	err = tts.dpOrt.Run(
 		[]ort.Value{textIDsTensor, style.DpTensor, textMaskTensor},
 		dpOutputs,
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to run duration predictor: %w", err)
 	}
+	durTensor := dpOutputs[0].(*ort.Tensor[float32])
+	defer durTensor.Destroy()
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	durTensor := dpOutputs[0].(*ort.Tensor[float32])
-	defer durTensor.Destroy()
-	durOnnx := durTensor.GetData()
+	durOnnx := append([]float32(nil), durTensor.GetData()...)
 
 	for i := range durOnnx {
 		durOnnx[i] /= speed
+		if math.IsNaN(float64(durOnnx[i])) || math.IsInf(float64(durOnnx[i]), 0) || durOnnx[i] < 0 {
+			durOnnx[i] = 0
+		}
 	}
 
 	// Encode text
-	textIDsTensor2 := IntArrayToTensor(textIDs, textIDsShape)
+	textIDsTensor2, err := IntArrayToTensor(textIDs, textIDsShape)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create encoder text IDs tensor: %w", err)
+	}
 	defer textIDsTensor2.Destroy()
 	textEncOutputs := []ort.Value{nil}
 	err = tts.textEncOrt.Run(
@@ -516,11 +553,11 @@ func (tts *SupertonicEngine) inferContext(ctx context.Context, textList []string
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to run text encoder: %w", err)
 	}
+	textEmbTensor := textEncOutputs[0].(*ort.Tensor[float32])
+	defer textEmbTensor.Destroy()
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	textEmbTensor := textEncOutputs[0].(*ort.Tensor[float32])
-	defer textEmbTensor.Destroy()
 
 	// Sample noisy latent
 	xt, latentMask := tts.sampleNoisyLatent(durOnnx)
@@ -533,7 +570,10 @@ func (tts *SupertonicEngine) inferContext(ctx context.Context, textList []string
 	}
 	scalarShape := []int64{int64(bsz)}
 
-	totalStepTensor, _ := ort.NewTensor(scalarShape, totalStepArray)
+	totalStepTensor, err := ort.NewTensor(scalarShape, totalStepArray)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create total step tensor: %w", err)
+	}
 	defer totalStepTensor.Destroy()
 
 	// Denoising loop
@@ -546,10 +586,28 @@ func (tts *SupertonicEngine) inferContext(ctx context.Context, textList []string
 			currentStepArray[b] = float32(step)
 		}
 
-		currentStepTensor, _ := ort.NewTensor(scalarShape, currentStepArray)
-		noisyLatentTensor := ArrayToTensor(xt, latentShape)
-		latentMaskTensor := ArrayToTensor(latentMask, latentMaskShape)
-		textMaskTensor2 := ArrayToTensor(textMask, textMaskShape)
+		currentStepTensor, err := ort.NewTensor(scalarShape, currentStepArray)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to create current step tensor: %w", err)
+		}
+		noisyLatentTensor, err := ArrayToTensor(xt, latentShape)
+		if err != nil {
+			currentStepTensor.Destroy()
+			return nil, nil, fmt.Errorf("failed to create noisy latent tensor: %w", err)
+		}
+		latentMaskTensor, err := ArrayToTensor(latentMask, latentMaskShape)
+		if err != nil {
+			currentStepTensor.Destroy()
+			noisyLatentTensor.Destroy()
+			return nil, nil, fmt.Errorf("failed to create latent mask tensor: %w", err)
+		}
+		textMaskTensor2, err := ArrayToTensor(textMask, textMaskShape)
+		if err != nil {
+			currentStepTensor.Destroy()
+			noisyLatentTensor.Destroy()
+			latentMaskTensor.Destroy()
+			return nil, nil, fmt.Errorf("failed to create text mask tensor: %w", err)
+		}
 
 		vectorEstOutputs := []ort.Value{nil}
 		err = tts.vectorEstOrt.Run(
@@ -597,7 +655,10 @@ func (tts *SupertonicEngine) inferContext(ctx context.Context, textList []string
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	finalLatentTensor := ArrayToTensor(xt, latentShape)
+	finalLatentTensor, err := ArrayToTensor(xt, latentShape)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create final latent tensor: %w", err)
+	}
 	defer finalLatentTensor.Destroy()
 
 	vocoderOutputs := []ort.Value{nil}
@@ -608,15 +669,14 @@ func (tts *SupertonicEngine) inferContext(ctx context.Context, textList []string
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to run vocoder: %w", err)
 	}
+	wavBatchTensor := vocoderOutputs[0].(*ort.Tensor[float32])
+	defer wavBatchTensor.Destroy()
 	if err := ctx.Err(); err != nil {
-		vocoderOutputs[0].Destroy()
 		return nil, nil, err
 	}
 
-	wavBatchTensor := vocoderOutputs[0].(*ort.Tensor[float32])
-	defer wavBatchTensor.Destroy()
-	wav := wavBatchTensor.GetData()
-
+	// Copy native ONNX tensor memory into a Go-owned slice before Destroy() runs.
+	wav := append([]float32(nil), wavBatchTensor.GetData()...)
 	return wav, durOnnx, nil
 }
 
@@ -646,8 +706,14 @@ func (tts *SupertonicEngine) SynthesizeContext(ctx context.Context, text string,
 			return nil, err
 		}
 
+		if len(duration) == 0 {
+			continue
+		}
 		dur := duration[0]
 		wavLen := int(float32(tts.SampleRate) * dur)
+		if wavLen < 0 {
+			wavLen = 0
+		}
 		if wavLen > len(wav) {
 			wavLen = len(wav)
 		}
@@ -668,12 +734,16 @@ func (tts *SupertonicEngine) SynthesizeContext(ctx context.Context, text string,
 }
 
 // WriteWav writes the float32 audio data to a 16-bit PCM WAV file
-func WriteWav(filename string, audioData []float32, sampleRate int) error {
+func WriteWav(filename string, audioData []float32, sampleRate int) (retErr error) {
 	file, err := os.Create(filename)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil && retErr == nil {
+			retErr = closeErr
+		}
+	}()
 
 	numSamples := len(audioData)
 	numChannels := 1
@@ -683,24 +753,31 @@ func WriteWav(filename string, audioData []float32, sampleRate int) error {
 	dataSize := numSamples * numChannels * (bitsPerSample / 8)
 	chunkSize := 36 + dataSize
 
+	writeBytes := func(b []byte) error {
+		_, err := file.Write(b)
+		return err
+	}
+
 	// Write RIFF header
-	_, _ = file.Write([]byte("RIFF"))
-	_ = writeInt32(file, int32(chunkSize))
-	_, _ = file.Write([]byte("WAVE"))
-
-	// Write fmt subchunk
-	_, _ = file.Write([]byte("fmt "))
-	_ = writeInt32(file, 16)
-	_ = writeInt16(file, 1) // PCM format
-	_ = writeInt16(file, int16(numChannels))
-	_ = writeInt32(file, int32(sampleRate))
-	_ = writeInt32(file, int32(byteRate))
-	_ = writeInt16(file, int16(blockAlign))
-	_ = writeInt16(file, int16(bitsPerSample))
-
-	// Write data subchunk
-	_, _ = file.Write([]byte("data"))
-	_ = writeInt32(file, int32(dataSize))
+	for _, fn := range []func() error{
+		func() error { return writeBytes([]byte("RIFF")) },
+		func() error { return writeInt32(file, int32(chunkSize)) },
+		func() error { return writeBytes([]byte("WAVE")) },
+		func() error { return writeBytes([]byte("fmt ")) },
+		func() error { return writeInt32(file, 16) },
+		func() error { return writeInt16(file, 1) },
+		func() error { return writeInt16(file, int16(numChannels)) },
+		func() error { return writeInt32(file, int32(sampleRate)) },
+		func() error { return writeInt32(file, int32(byteRate)) },
+		func() error { return writeInt16(file, int16(blockAlign)) },
+		func() error { return writeInt16(file, int16(bitsPerSample)) },
+		func() error { return writeBytes([]byte("data")) },
+		func() error { return writeInt32(file, int32(dataSize)) },
+	} {
+		if err := fn(); err != nil {
+			return err
+		}
+	}
 
 	// Write PCM audio data (convert float32 to int16)
 	for _, sample := range audioData {
@@ -710,7 +787,9 @@ func WriteWav(filename string, audioData []float32, sampleRate int) error {
 			sample = -1.0
 		}
 		val := int16(sample * 32767.0)
-		_ = writeInt16(file, val)
+		if err := writeInt16(file, val); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -730,7 +809,20 @@ var (
 	downloadStatus = TTSModelStatus{
 		Status: "idle",
 	}
-	downloadCancel context.CancelFunc
+	downloadCancel     context.CancelFunc
+	downloadGeneration uint64
+	downloadHTTPClient = &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   20 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   20 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+			IdleConnTimeout:       60 * time.Second,
+		},
+	}
 )
 
 const TotalDownloadBytes = 417542601
@@ -789,6 +881,7 @@ func CancelTTSModelDownload() {
 	downloadMu.Lock()
 	defer downloadMu.Unlock()
 
+	downloadGeneration++
 	if downloadCancel != nil {
 		downloadCancel()
 		downloadCancel = nil
@@ -809,6 +902,8 @@ func StartTTSModelDownload(supertonicDir string, onProgress func(TTSModelStatus)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	downloadGeneration++
+	generation := downloadGeneration
 	downloadCancel = cancel
 	downloadStatus = TTSModelStatus{
 		IsDownloaded: false,
@@ -816,11 +911,26 @@ func StartTTSModelDownload(supertonicDir string, onProgress func(TTSModelStatus)
 		Progress:     0,
 	}
 
-	go runDownloader(ctx, supertonicDir, onProgress)
+	go runDownloader(ctx, cancel, generation, supertonicDir, onProgress)
 	return nil
 }
 
-func runDownloader(ctx context.Context, supertonicDir string, onProgress func(TTSModelStatus)) {
+func runDownloader(ctx context.Context, cancel context.CancelFunc, generation uint64, supertonicDir string, onProgress func(TTSModelStatus)) {
+	defer cancel()
+	defer func() {
+		downloadMu.Lock()
+		if downloadGeneration == generation {
+			downloadCancel = nil
+		}
+		downloadMu.Unlock()
+	}()
+
+	notify := func(status TTSModelStatus) {
+		if onProgress != nil {
+			onProgress(status)
+		}
+	}
+
 	onnxDir := filepath.Join(supertonicDir, "onnx")
 	voiceStylesDir := filepath.Join(supertonicDir, "voice_styles")
 	runtimeDir := filepath.Join(supertonicDir, "runtime")
@@ -833,6 +943,10 @@ func runDownloader(ctx context.Context, supertonicDir string, onProgress func(TT
 	var totalWritten int64
 	updateProgress := func(currentFile string, written int64) {
 		downloadMu.Lock()
+		if downloadGeneration != generation {
+			downloadMu.Unlock()
+			return
+		}
 		totalWritten += written
 		progress := float64(totalWritten) * 100.0 / float64(TotalDownloadBytes)
 		if progress > 99.9 {
@@ -842,16 +956,20 @@ func runDownloader(ctx context.Context, supertonicDir string, onProgress func(TT
 		downloadStatus.CurrentFile = currentFile
 		statusCopy := downloadStatus
 		downloadMu.Unlock()
-		onProgress(statusCopy)
+		notify(statusCopy)
 	}
 
 	setError := func(errStr string) {
 		downloadMu.Lock()
+		if downloadGeneration != generation {
+			downloadMu.Unlock()
+			return
+		}
 		downloadStatus.Status = "error"
 		downloadStatus.Error = errStr
 		statusCopy := downloadStatus
 		downloadMu.Unlock()
-		onProgress(statusCopy)
+		notify(statusCopy)
 	}
 
 	// 1. Download models
@@ -903,6 +1021,9 @@ func runDownloader(ctx context.Context, supertonicDir string, onProgress func(TT
 	}
 	defer os.Remove(runtimeArchive)
 
+	if ctx.Err() != nil {
+		return
+	}
 	err = extractONNXRuntimeLibrary(runtimeArchive, runtimeLibrary, runtimeAsset)
 	if err != nil {
 		setError(fmt.Sprintf("Failed to extract ONNX Runtime: %v", err))
@@ -911,22 +1032,29 @@ func runDownloader(ctx context.Context, supertonicDir string, onProgress func(TT
 
 	// Finish
 	downloadMu.Lock()
+	if downloadGeneration != generation {
+		downloadMu.Unlock()
+		return
+	}
 	downloadStatus.Status = "done"
 	downloadStatus.Progress = 100
 	downloadStatus.IsDownloaded = true
 	downloadStatus.CurrentFile = ""
 	statusCopy := downloadStatus
 	downloadMu.Unlock()
-	onProgress(statusCopy)
+	notify(statusCopy)
 }
 
 func downloadFile(ctx context.Context, url string, dest string, fileName string, updateProgress func(string, int64)) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	fileCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(fileCtx, "GET", url, nil)
 	if err != nil {
 		return err
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := downloadHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -936,19 +1064,23 @@ func downloadFile(ctx context.Context, url string, dest string, fileName string,
 		return fmt.Errorf("bad status: %s", resp.Status)
 	}
 
-	out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	partPath := dest + ".part"
+	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+
+	cleanupPart := func() {
+		_ = out.Close()
+		_ = os.Remove(partPath)
+	}
 
 	buffer := make([]byte, 32*1024)
 	for {
 		n, err := resp.Body.Read(buffer)
 		if n > 0 {
-			_, writeErr := out.Write(buffer[:n])
-			if writeErr != nil {
-				_ = os.Remove(dest)
+			if _, writeErr := out.Write(buffer[:n]); writeErr != nil {
+				cleanupPart()
 				return writeErr
 			}
 			updateProgress(fileName, int64(n))
@@ -957,11 +1089,19 @@ func downloadFile(ctx context.Context, url string, dest string, fileName string,
 			break
 		}
 		if err != nil {
-			_ = os.Remove(dest)
+			cleanupPart()
 			return err
 		}
 	}
 
+	if err := out.Close(); err != nil {
+		_ = os.Remove(partPath)
+		return err
+	}
+	if err := os.Rename(partPath, dest); err != nil {
+		_ = os.Remove(partPath)
+		return err
+	}
 	return nil
 }
 
@@ -1348,9 +1488,12 @@ func splitSentences(text string) []string {
 	return sentences
 }
 
-func ArrayToTensor(array [][][]float64, shape []int64) *ort.Tensor[float32] {
+func ArrayToTensor(array [][][]float64, shape []int64) (*ort.Tensor[float32], error) {
 	totalSize := int64(1)
 	for _, dim := range shape {
+		if dim < 0 {
+			return nil, fmt.Errorf("invalid negative tensor dimension: %d", dim)
+		}
 		totalSize *= dim
 	}
 
@@ -1359,22 +1502,24 @@ func ArrayToTensor(array [][][]float64, shape []int64) *ort.Tensor[float32] {
 	for b := 0; b < len(array); b++ {
 		for d := 0; d < len(array[b]); d++ {
 			for t := 0; t < len(array[b][d]); t++ {
+				if int64(idx) >= totalSize {
+					return nil, errors.New("float tensor data exceeds declared shape")
+				}
 				flat[idx] = float32(array[b][d][t])
 				idx++
 			}
 		}
 	}
 
-	tensor, err := ort.NewTensor(shape, flat)
-	if err != nil {
-		panic(err)
-	}
-	return tensor
+	return ort.NewTensor(shape, flat)
 }
 
-func IntArrayToTensor(array [][]int64, shape []int64) *ort.Tensor[int64] {
+func IntArrayToTensor(array [][]int64, shape []int64) (*ort.Tensor[int64], error) {
 	totalSize := int64(1)
 	for _, dim := range shape {
+		if dim < 0 {
+			return nil, fmt.Errorf("invalid negative tensor dimension: %d", dim)
+		}
 		totalSize *= dim
 	}
 
@@ -1382,14 +1527,13 @@ func IntArrayToTensor(array [][]int64, shape []int64) *ort.Tensor[int64] {
 	idx := 0
 	for b := 0; b < len(array); b++ {
 		for t := 0; t < len(array[b]); t++ {
+			if int64(idx) >= totalSize {
+				return nil, errors.New("int64 tensor data exceeds declared shape")
+			}
 			flat[idx] = array[b][t]
 			idx++
 		}
 	}
 
-	tensor, err := ort.NewTensor(shape, flat)
-	if err != nil {
-		panic(err)
-	}
-	return tensor
+	return ort.NewTensor(shape, flat)
 }

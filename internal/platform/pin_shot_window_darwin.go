@@ -107,29 +107,35 @@ static bool setPinShotWindowSnapshot(
 		return applied;
 	}
 
-	NSWindow* window = (NSWindow*)nativeWindow;
-	NSView* contentView = window.contentView;
-	if (contentView == nil) {
-		return false;
-	}
-	NSData* data = [NSData dataWithBytes:bytes length:length];
-	NSImage* image = [[NSImage alloc] initWithData:data];
-	if (image == nil) {
-		return false;
-	}
-	CGImageRef cgImage = [image CGImageForProposedRect:NULL context:nil hints:nil];
-	if (cgImage == NULL) {
+	@autoreleasepool {
+		NSWindow* window = (NSWindow*)nativeWindow;
+		NSView* contentView = window.contentView;
+		if (contentView == nil) {
+			return false;
+		}
+		NSData* data = [NSData dataWithBytes:bytes length:length];
+		NSImage* image = [[NSImage alloc] initWithData:data];
+		if (image == nil) {
+			return false;
+		}
+		CGImageRef cgImage = [image CGImageForProposedRect:NULL context:nil hints:nil];
+		if (cgImage == NULL) {
+			[image release];
+			return false;
+		}
+		contentView.wantsLayer = YES;
+		contentView.layer.contents = (id)cgImage;
+		contentView.layer.contentsGravity = kCAGravityResize;
+		CGFloat scale = window.screen != nil
+			? window.screen.backingScaleFactor
+			: (NSScreen.mainScreen != nil ? NSScreen.mainScreen.backingScaleFactor : 1.0);
+		if (scale <= 0.0) {
+			scale = 1.0;
+		}
+		contentView.layer.contentsScale = scale;
 		[image release];
-		return false;
+		return true;
 	}
-	contentView.wantsLayer = YES;
-	contentView.layer.contents = (id)cgImage;
-	contentView.layer.contentsGravity = kCAGravityResize;
-	contentView.layer.contentsScale = window.screen != nil
-		? window.screen.backingScaleFactor
-		: NSScreen.mainScreen.backingScaleFactor;
-	[image release];
-	return true;
 }
 
 // Wails normalises mixed-DPI display topology before exposing Screen.Bounds.

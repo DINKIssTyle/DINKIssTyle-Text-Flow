@@ -8,21 +8,31 @@ package platform
 #import <Cocoa/Cocoa.h>
 
 static bool DKSTWriteUTF8TextToClipboard(const unsigned char *bytes, int length) {
-	@autoreleasepool {
-		if (length < 0) {
-			return false;
-		}
-		NSString *text = [[[NSString alloc]
-			initWithBytes:bytes
-			length:(NSUInteger)length
-			encoding:NSUTF8StringEncoding] autorelease];
-		if (text == nil) {
-			return false;
-		}
-		NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
-		[pasteboard clearContents];
-		return [pasteboard setString:text forType:NSPasteboardTypeString];
+	if (length < 0) {
+		return false;
 	}
+	__block bool ok = false;
+	void (^writeBlock)(void) = ^{
+		@autoreleasepool {
+			NSString *text = [[[NSString alloc]
+				initWithBytes:bytes
+				length:(NSUInteger)length
+				encoding:NSUTF8StringEncoding] autorelease];
+			if (text == nil) {
+				ok = false;
+				return;
+			}
+			NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+			[pasteboard clearContents];
+			ok = [pasteboard setString:text forType:NSPasteboardTypeString];
+		}
+	};
+	if ([NSThread isMainThread]) {
+		writeBlock();
+	} else {
+		dispatch_sync(dispatch_get_main_queue(), writeBlock);
+	}
+	return ok;
 }
 */
 import "C"

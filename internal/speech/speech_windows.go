@@ -5,14 +5,21 @@ package speech
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os/exec"
 	"strings"
+	"time"
 
 	"dkst-text-flow/internal/platform"
+)
+
+const (
+	windowsVoiceListTimeout     = 15 * time.Second
+	windowsSpeechReadyTimeout   = 30 * time.Second
 )
 
 const windowsVoiceListScript = `
@@ -91,19 +98,27 @@ try {
         $speechStream.Dispose()
     }
 
+    $player = $null
     $player = New-Object System.Media.SoundPlayer $tempPath
     $player.Load()
     [Console]::Out.WriteLine('READY')
     [Console]::Out.Flush()
     $player.PlaySync()
 } finally {
+    if ($null -ne $player) {
+        $player.Dispose()
+    }
     $synth.Dispose()
     Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
 }
 `
 
 func ListNativeVoices() ([]Voice, error) {
-	cmd := platform.HideCommandWindow(exec.Command(
+	ctx, cancel := context.WithTimeout(context.Background(), windowsVoiceListTimeout)
+	defer cancel()
+
+	cmd := platform.HideCommandWindow(exec.CommandContext(
+		ctx,
 		`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
 		"-NoProfile",
 		"-NonInteractive",
@@ -153,8 +168,33 @@ func StartNative(text string, voiceID string) (*exec.Cmd, error) {
 	}
 
 	reader := bufio.NewReader(stdout)
-	ready, readErr := reader.ReadString('\n')
+	type readyResult struct {
+		line string
+		err  error
+	}
+	readyCh := make(chan readyResult, 1)
+	go func() {
+		line, readErr := reader.ReadString('\n')
+		readyCh <- readyResult{line: line, err: readErr}
+	}()
+
+	var ready string
+	var readErr error
+	select {
+	case res := <-readyCh:
+		ready, readErr = res.line, res.err
+	case <-time.After(windowsSpeechReadyTimeout):
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+		<-readyCh
+		return nil, fmt.Errorf("failed to synthesize Windows OS speech: timed out waiting for speech engine")
+	}
 	if readErr != nil || strings.TrimSpace(ready) != "READY" {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
 		waitErr := cmd.Wait()
 		detail := strings.TrimSpace(stderr.String())
 		if detail == "" && waitErr != nil {
@@ -177,7 +217,7 @@ func StartAudioPlayback(path string) (*exec.Cmd, error) {
 		"-NoProfile",
 		"-NonInteractive",
 		"-Command",
-		"$encoded = [Console]::In.ReadToEnd(); $path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)); $player = New-Object System.Media.SoundPlayer $path; $player.PlaySync()",
+		"$encoded = [Console]::In.ReadToEnd(); $path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)); $player = New-Object System.Media.SoundPlayer $path; try { $player.PlaySync() } finally { $player.Dispose() }",
 	))
 	cmd.Stdin = strings.NewReader(base64.StdEncoding.EncodeToString([]byte(path)))
 	if err := cmd.Start(); err != nil {

@@ -2,9 +2,15 @@
 
 package tray
 
-import "github.com/wailsapp/wails/v3/pkg/application"
+import (
+	"sync"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
 
 type Manager struct {
+	mu          sync.Mutex
+	destroyed   bool
 	systemTray  *application.SystemTray
 	toggleItem  *application.MenuItem
 	askAIItem   *application.MenuItem
@@ -51,34 +57,50 @@ func New(app *application.App, activeIcon []byte, pausedIcon []byte, actions Act
 }
 
 func (m *Manager) UpdateState(state State) {
-	if m == nil || m.systemTray == nil {
+	if m == nil {
 		return
 	}
+	m.mu.Lock()
+	if m.destroyed || m.systemTray == nil {
+		m.mu.Unlock()
+		return
+	}
+	systemTray := m.systemTray
+	askAIItem := m.askAIItem
+	pinShotItem := m.pinShotItem
+	toggleItem := m.toggleItem
 	icon := m.activeIcon
 	tooltip := "DKST Text Flow"
 	if !state.Running {
 		icon = m.pausedIcon
 		tooltip = "DKST Text Flow — Paused"
 	}
-	if len(icon) > 0 {
-		m.systemTray.SetIcon(icon)
-	}
-	m.systemTray.SetTooltip(tooltip)
-	application.InvokeSync(func() {
-		if m.askAIItem != nil {
-			m.askAIItem.SetHidden(!state.AIEnabled)
-		}
-		if m.pinShotItem != nil {
-			m.pinShotItem.SetHidden(!state.PinShotEnabled)
-		}
-		if m.toggleItem == nil {
+	m.mu.Unlock()
+
+	application.InvokeAsync(func() {
+		m.mu.Lock()
+		destroyed := m.destroyed
+		m.mu.Unlock()
+		if destroyed {
 			return
 		}
-		label := "Pause Flow"
-		if state.FlowPaused {
-			label = "Resume Flow"
+		if len(icon) > 0 {
+			systemTray.SetIcon(icon)
 		}
-		m.toggleItem.SetLabel(label)
+		systemTray.SetTooltip(tooltip)
+		if askAIItem != nil {
+			askAIItem.SetHidden(!state.AIEnabled)
+		}
+		if pinShotItem != nil {
+			pinShotItem.SetHidden(!state.PinShotEnabled)
+		}
+		if toggleItem != nil {
+			label := "Pause Flow"
+			if state.FlowPaused {
+				label = "Resume Flow"
+			}
+			toggleItem.SetLabel(label)
+		}
 	})
 }
 
@@ -86,8 +108,20 @@ func (m *Manager) Destroy() {
 	if m == nil {
 		return
 	}
+	m.mu.Lock()
+	if m.destroyed {
+		m.mu.Unlock()
+		return
+	}
+	m.destroyed = true
+	systemTray := m.systemTray
 	m.systemTray = nil
 	m.toggleItem = nil
 	m.askAIItem = nil
 	m.pinShotItem = nil
+	m.mu.Unlock()
+
+	if systemTray != nil {
+		systemTray.Destroy()
+	}
 }

@@ -133,6 +133,15 @@ type App struct {
 	ocrWarmupGeneration     uint64
 	flowPaused              bool
 	flowStatusStopper       context.CancelFunc
+	statusCacheMu           sync.Mutex
+	hasLastFlowStatus       bool
+	lastFlowStatus          platform.Status
+	hasLastTrayState        bool
+	lastTrayState           tray.State
+	trayFeatureFlagsLoaded  bool
+	cachedAIEnabled         bool
+	cachedOCREnabled        bool
+	cachedPinShotEnabled    bool
 	trayManager             *tray.Manager
 	supertonicEngine        *ai.SupertonicEngine
 	supertonicEngineMu      sync.Mutex
@@ -169,6 +178,7 @@ func (a *App) ServiceStartup(ctx context.Context, options application.ServiceOpt
 
 	// Initialize the system tray and the global shortcuts before monitoring starts.
 	appInst := application.Get()
+	a.refreshTrayFeatureFlags()
 	a.configureSystemTray(appInst)
 	a.configureGlobalShortcuts()
 	a.reconcileFlowStatus(true)
@@ -183,6 +193,7 @@ func (a *App) ServiceStartup(ctx context.Context, options application.ServiceOpt
 func (a *App) ServiceShutdown() error {
 	appInst := application.Get()
 	a.cancelScreenRegionCapture(false)
+	ocr.Shutdown()
 	a.closeAllFloatingCaptures()
 	if a.aiClient != nil {
 		a.aiClient.Cancel()
@@ -201,12 +212,16 @@ func (a *App) ServiceShutdown() error {
 		a.expansionSoundStopper = nil
 	}
 	flowengine.Stop()
+	a.StopSpeaking()
+	ai.CancelTTSModelDownload()
+	a.ttsSynthesisMu.Lock()
 	a.supertonicEngineMu.Lock()
 	if a.supertonicEngine != nil {
 		a.supertonicEngine.Destroy()
 		a.supertonicEngine = nil
 	}
 	a.supertonicEngineMu.Unlock()
+	a.ttsSynthesisMu.Unlock()
 	a.clearLastTTSAudio()
 
 	if a.store == nil {
@@ -227,11 +242,19 @@ func (a *App) ListSnippetsByLabel(query string, labelID int64) ([]storage.Snippe
 }
 
 func (a *App) CreateSnippet(input storage.SnippetInput) (storage.Snippet, error) {
-	return a.store.CreateSnippet(input)
+	snippet, err := a.store.CreateSnippet(input)
+	if err == nil {
+		flowengine.InvalidateSnippetsCache()
+	}
+	return snippet, err
 }
 
 func (a *App) UpdateSnippet(id int64, input storage.SnippetInput) (storage.Snippet, error) {
-	return a.store.UpdateSnippet(id, input)
+	snippet, err := a.store.UpdateSnippet(id, input)
+	if err == nil {
+		flowengine.InvalidateSnippetsCache()
+	}
+	return snippet, err
 }
 
 func (a *App) DeleteSnippet(id int64) error {
@@ -272,7 +295,11 @@ func (a *App) ConfirmSnippetDeletion(title string) (bool, error) {
 }
 
 func (a *App) ToggleSnippet(id int64, enabled bool) (storage.Snippet, error) {
-	return a.store.ToggleSnippet(id, enabled)
+	snippet, err := a.store.ToggleSnippet(id, enabled)
+	if err == nil {
+		flowengine.InvalidateSnippetsCache()
+	}
+	return snippet, err
 }
 
 func (a *App) ListLabels() ([]storage.Label, error) {
@@ -321,11 +348,19 @@ func (a *App) ConfirmLabelDeletion(name string) (bool, error) {
 }
 
 func (a *App) AssignSnippetLabel(snippetID int64, labelID int64) (storage.Snippet, error) {
-	return a.store.AssignSnippetLabel(snippetID, labelID)
+	snippet, err := a.store.AssignSnippetLabel(snippetID, labelID)
+	if err == nil {
+		flowengine.InvalidateSnippetsCache()
+	}
+	return snippet, err
 }
 
 func (a *App) SetLabelSnippetsEnabled(labelID int64, enabled bool) error {
-	return a.store.SetLabelSnippetsEnabled(labelID, enabled)
+	if err := a.store.SetLabelSnippetsEnabled(labelID, enabled); err != nil {
+		return err
+	}
+	flowengine.InvalidateSnippetsCache()
+	return nil
 }
 
 func (a *App) GetDashboard() (storage.DashboardStats, error) {
@@ -404,30 +439,75 @@ func (a *App) reconcileFlowStatus(emit bool) platform.Status {
 	a.flowLifecycleMu.Unlock()
 
 	if a.trayManager != nil {
-		aiEnabled := false
-		ocrEnabled := false
-		pinShotEnabled := false
-		if settings, err := a.GetGeneralSettings(); err == nil {
-			ocrEnabled = settings.AppleVisionOCREnabled
-			pinShotEnabled = settings.PinShotEnabled
-		}
-		if settings, err := a.GetAISettings(); err == nil {
-			aiEnabled = settings.Enabled
-		}
-		a.trayManager.UpdateState(tray.State{
+		aiEnabled, ocrEnabled, pinShotEnabled := a.trayFeatureFlags()
+		nextTrayState := tray.State{
 			FlowPaused:     paused,
 			Running:        status.FlowEngineRunning && !status.SecureInputActive,
 			AIEnabled:      aiEnabled,
 			PinShotEnabled: pinShotEnabled,
 			OCREnabled:     ocrEnabled,
-		})
+		}
+		a.statusCacheMu.Lock()
+		trayChanged := !a.hasLastTrayState || a.lastTrayState != nextTrayState
+		if trayChanged {
+			a.lastTrayState = nextTrayState
+			a.hasLastTrayState = true
+		}
+		a.statusCacheMu.Unlock()
+		if trayChanged {
+			a.trayManager.UpdateState(nextTrayState)
+		}
 	}
 	if emit {
-		if appInst := application.Get(); appInst != nil {
-			appInst.Event.Emit("flow:status-changed", status)
+		a.statusCacheMu.Lock()
+		statusChanged := !a.hasLastFlowStatus || a.lastFlowStatus != status
+		if statusChanged {
+			a.lastFlowStatus = status
+			a.hasLastFlowStatus = true
+		}
+		a.statusCacheMu.Unlock()
+		if statusChanged {
+			if appInst := application.Get(); appInst != nil {
+				appInst.Event.Emit("flow:status-changed", status)
+			}
 		}
 	}
 	return status
+}
+
+func (a *App) refreshTrayFeatureFlags() {
+	var aiEnabled, ocrEnabled, pinShotEnabled bool
+	if settings, err := a.GetGeneralSettings(); err == nil {
+		ocrEnabled = settings.AppleVisionOCREnabled
+		pinShotEnabled = settings.PinShotEnabled
+	}
+	if settings, err := a.GetAISettings(); err == nil {
+		aiEnabled = settings.Enabled
+	}
+	a.statusCacheMu.Lock()
+	a.cachedAIEnabled = aiEnabled
+	a.cachedOCREnabled = ocrEnabled
+	a.cachedPinShotEnabled = pinShotEnabled
+	a.trayFeatureFlagsLoaded = true
+	a.statusCacheMu.Unlock()
+}
+
+func (a *App) trayFeatureFlags() (aiEnabled, ocrEnabled, pinShotEnabled bool) {
+	a.statusCacheMu.Lock()
+	loaded := a.trayFeatureFlagsLoaded
+	aiEnabled = a.cachedAIEnabled
+	ocrEnabled = a.cachedOCREnabled
+	pinShotEnabled = a.cachedPinShotEnabled
+	a.statusCacheMu.Unlock()
+	if !loaded {
+		a.refreshTrayFeatureFlags()
+		a.statusCacheMu.Lock()
+		aiEnabled = a.cachedAIEnabled
+		ocrEnabled = a.cachedOCREnabled
+		pinShotEnabled = a.cachedPinShotEnabled
+		a.statusCacheMu.Unlock()
+	}
+	return aiEnabled, ocrEnabled, pinShotEnabled
 }
 
 func (a *App) startFlowStatusMonitor() {
@@ -521,6 +601,7 @@ func (a *App) SaveGeneralSettings(settings GeneralSettings) (GeneralSettings, er
 	if err := a.store.SetJSONSetting(generalSettingsKey, normalized); err != nil {
 		return GeneralSettings{}, err
 	}
+	a.refreshTrayFeatureFlags()
 	a.configureGlobalShortcuts()
 	a.reconcileFlowStatus(false)
 	if appInst := application.Get(); appInst != nil {
@@ -563,6 +644,7 @@ func (a *App) SaveApplicationSettings(general GeneralSettings, settings ai.Setti
 		return ApplicationSettings{}, err
 	}
 
+	a.refreshTrayFeatureFlags()
 	a.configureGlobalShortcuts()
 	a.reconcileFlowStatus(false)
 	if appInst := application.Get(); appInst != nil {
@@ -777,6 +859,7 @@ func (a *App) SaveAISettings(settings ai.Settings) (ai.Settings, error) {
 	}
 	a.aiSettingsMu.Unlock()
 
+	a.refreshTrayFeatureFlags()
 	a.configureGlobalShortcuts()
 	a.reconcileFlowStatus(false)
 	if appInst := application.Get(); appInst != nil {
@@ -1059,7 +1142,7 @@ func (a *App) configureGlobalShortcuts() {
 	}
 	if settings.Enabled && settings.Hotkey != "" {
 		err = appInst.GlobalShortcut.Register(settings.Hotkey, func() {
-			a.handleAIHotkey(platform.GetFrontmostPID())
+			go a.handleAIHotkey(platform.GetFrontmostPID())
 		})
 		if err != nil {
 			println("failed to register AI hotkey:", err.Error())
@@ -1067,7 +1150,7 @@ func (a *App) configureGlobalShortcuts() {
 	}
 	if settings.TTSEnabled && settings.TTSUseShortcut && settings.TTSShortcut != "" {
 		err = appInst.GlobalShortcut.Register(settings.TTSShortcut, func() {
-			a.handleTTSHotkey(platform.GetFrontmostPID())
+			go a.handleTTSHotkey(platform.GetFrontmostPID())
 		})
 		if err != nil {
 			println("failed to register TTS hotkey:", err.Error())

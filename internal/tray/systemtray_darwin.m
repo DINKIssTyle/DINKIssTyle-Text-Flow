@@ -93,37 +93,47 @@ void *dkstSystemTrayCreate(const unsigned char *activeIconBytes,
                            int activeIconLength,
                            const unsigned char *pausedIconBytes,
                            int pausedIconLength) {
-  DKSTSystemTrayController *controller =
-      [[DKSTSystemTrayController alloc] init];
-  controller.statusItem = [[NSStatusBar systemStatusBar]
-      statusItemWithLength:NSSquareStatusItemLength];
-  controller.activeImage = DKSTTemplateImage(activeIconBytes, activeIconLength);
-  controller.pausedImage = DKSTTemplateImage(pausedIconBytes, pausedIconLength);
+  __block DKSTSystemTrayController *controller = nil;
+  void (^createBlock)(void) = ^{
+    @autoreleasepool {
+      controller = [[DKSTSystemTrayController alloc] init];
+      controller.statusItem = [[NSStatusBar systemStatusBar]
+          statusItemWithLength:NSSquareStatusItemLength];
+      controller.activeImage =
+          DKSTTemplateImage(activeIconBytes, activeIconLength);
+      controller.pausedImage =
+          DKSTTemplateImage(pausedIconBytes, pausedIconLength);
 
-  NSButton *button = controller.statusItem.button;
-  button.target = controller;
-  button.action = @selector(statusItemClicked:);
-  [button sendActionOn:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown];
-  button.image = controller.activeImage;
+      NSButton *button = controller.statusItem.button;
+      button.target = controller;
+      button.action = @selector(statusItemClicked:);
+      [button sendActionOn:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown];
+      button.image = controller.activeImage;
 
-  controller.menu =
-      [[[NSMenu alloc] initWithTitle:@"DKST Text Flow"] autorelease];
-  controller.askAIItem = DKSTMenuItem(@"Ask AI", 1, controller);
-  controller.askAIItem.hidden = YES;
-  [controller.menu addItem:controller.askAIItem];
-  controller.ocrItem = DKSTMenuItem(@"OCR", 5, controller);
-  controller.ocrItem.hidden = YES;
-  [controller.menu addItem:controller.ocrItem];
-  controller.pinShotItem = DKSTMenuItem(@"Pin Shot", 6, controller);
-  controller.pinShotItem.hidden = YES;
-  [controller.menu addItem:controller.pinShotItem];
-  [controller.menu addItem:DKSTMenuItem(@"Main Window", 2, controller)];
-  [controller.menu addItem:[NSMenuItem separatorItem]];
-  controller.flowToggleItem = DKSTMenuItem(@"Pause Flow", 3, controller);
-  [controller.menu addItem:controller.flowToggleItem];
-  [controller.menu addItem:[NSMenuItem separatorItem]];
-  [controller.menu addItem:DKSTMenuItem(@"Quit", 4, controller)];
-
+      controller.menu =
+          [[[NSMenu alloc] initWithTitle:@"DKST Text Flow"] autorelease];
+      controller.askAIItem = DKSTMenuItem(@"Ask AI", 1, controller);
+      controller.askAIItem.hidden = YES;
+      [controller.menu addItem:controller.askAIItem];
+      controller.ocrItem = DKSTMenuItem(@"OCR", 5, controller);
+      controller.ocrItem.hidden = YES;
+      [controller.menu addItem:controller.ocrItem];
+      controller.pinShotItem = DKSTMenuItem(@"Pin Shot", 6, controller);
+      controller.pinShotItem.hidden = YES;
+      [controller.menu addItem:controller.pinShotItem];
+      [controller.menu addItem:DKSTMenuItem(@"Main Window", 2, controller)];
+      [controller.menu addItem:[NSMenuItem separatorItem]];
+      controller.flowToggleItem = DKSTMenuItem(@"Pause Flow", 3, controller);
+      [controller.menu addItem:controller.flowToggleItem];
+      [controller.menu addItem:[NSMenuItem separatorItem]];
+      [controller.menu addItem:DKSTMenuItem(@"Quit", 4, controller)];
+    }
+  };
+  if ([NSThread isMainThread]) {
+    createBlock();
+  } else {
+    dispatch_sync(dispatch_get_main_queue(), createBlock);
+  }
   return controller;
 }
 
@@ -133,12 +143,18 @@ void dkstSystemTrayUpdateState(void *tray, int flowPaused, int running,
   DKSTSystemTrayController *controller = (DKSTSystemTrayController *)tray;
   if (controller == nil)
     return;
+  [controller retain];
   dispatch_async(dispatch_get_main_queue(), ^{
-    [controller updateFlowPaused:(flowPaused == 1)
-                         running:(running == 1)
-                       aiEnabled:(aiEnabled == 1)
-                  pinShotEnabled:(pinShotEnabled == 1)
-                      ocrEnabled:(ocrEnabled == 1)];
+    @autoreleasepool {
+      if (controller.statusItem != nil) {
+        [controller updateFlowPaused:(flowPaused == 1)
+                             running:(running == 1)
+                           aiEnabled:(aiEnabled == 1)
+                      pinShotEnabled:(pinShotEnabled == 1)
+                          ocrEnabled:(ocrEnabled == 1)];
+      }
+      [controller release];
+    }
   });
 }
 
@@ -146,6 +162,18 @@ void dkstSystemTrayDestroy(void *tray) {
   DKSTSystemTrayController *controller = (DKSTSystemTrayController *)tray;
   if (controller == nil)
     return;
-  [[NSStatusBar systemStatusBar] removeStatusItem:controller.statusItem];
-  [controller release];
+  void (^destroyBlock)(void) = ^{
+    @autoreleasepool {
+      if (controller.statusItem != nil) {
+        [[NSStatusBar systemStatusBar] removeStatusItem:controller.statusItem];
+        controller.statusItem = nil;
+      }
+      [controller release];
+    }
+  };
+  if ([NSThread isMainThread]) {
+    destroyBlock();
+  } else {
+    dispatch_sync(dispatch_get_main_queue(), destroyBlock);
+  }
 }

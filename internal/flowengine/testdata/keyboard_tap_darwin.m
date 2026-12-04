@@ -14,6 +14,14 @@ static int enableCalls = 0;
 static int inputCalls = 0;
 static int postedEvents = 0;
 static int inputSourceReads = 0;
+static bool checkingPaste = false;
+static bool commandHeld = false;
+static int pasteEvents = 0;
+static CGEventSourceStateID pasteSourceState;
+static const pid_t pasteTargetPID = 4242;
+static int plainVEvents = 0;
+static int pasteCommands = 0;
+static void MockPostEventToPid(pid_t pid, CGEventRef event);
 
 static TISInputSourceRef MockCurrentInputSource(void) {
     assert([NSThread isMainThread]);
@@ -50,6 +58,7 @@ static void MockPostEvent(CGEventTapLocation location, CGEventRef event);
 #define CGEventTapIsEnabled MockTapIsEnabled
 #define CFMachPortCreateRunLoopSource MockCreateSource
 #define CGEventPost MockPostEvent
+#define CGEventPostToPid MockPostEventToPid
 #define TISCopyCurrentKeyboardInputSource MockCurrentInputSource
 #include "../flowengine_darwin.m"
 
@@ -59,12 +68,52 @@ void DKSTKeyboardInput(char *value, int backspace) {
     assert(strcmp(value, "a") == 0);
 }
 
-static void MockPostEvent(CGEventTapLocation location, CGEventRef event) {
+static void CheckPostedEvent(CGEventRef event) {
     postedEvents++;
     assert(CGEventGetIntegerValueField(event, kCGEventSourceUserData) == dkstSyntheticInputMarker);
+    if (checkingPaste) {
+        const CGKeyCode expectedKeys[] = {55, 9, 9, 55};
+        const CGEventType expectedTypes[] = {kCGEventFlagsChanged, kCGEventKeyDown, kCGEventKeyUp, kCGEventFlagsChanged};
+        assert(pasteEvents < 4);
+        assert(CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) == expectedKeys[pasteEvents]);
+        assert(CGEventGetType(event) == expectedTypes[pasteEvents]);
+        CGEventSourceRef source = CGEventCreateSourceFromEvent(event);
+        assert(source != NULL);
+        CGEventSourceStateID state = CGEventSourceGetSourceStateID(source);
+        // Private sources receive a unique state ID, rather than the -1
+        // sentinel used when requesting a new private source.
+        assert(state != kCGEventSourceStateCombinedSessionState && state != kCGEventSourceStateHIDSystemState);
+        if (pasteEvents == 0) pasteSourceState = state;
+        assert(state == pasteSourceState);
+        CFRelease(source);
+        CGEventFlags flags = CGEventGetFlags(event);
+        assert((flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskShift | kCGEventFlagMaskAlternate | kCGEventFlagMaskControl)) ==
+               (pasteEvents == 3 ? 0 : kCGEventFlagMaskCommand));
+        if (pasteEvents == 0) commandHeld = true;
+        if (pasteEvents == 1 || pasteEvents == 2) assert(commandHeld);
+        if (CGEventGetType(event) == kCGEventKeyDown &&
+            CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) == 9) {
+            if ((flags & kCGEventFlagMaskCommand) != 0) pasteCommands++;
+            else plainVEvents++;
+        }
+        if (pasteEvents == 3) commandHeld = false;
+        pasteEvents++;
+    }
     int previousCalls = inputCalls;
     DKSTKeyboardCallback(NULL, CGEventGetType(event), event, NULL);
     assert(inputCalls == previousCalls);
+}
+
+static void MockPostEvent(CGEventTapLocation location, CGEventRef event) {
+    // Paste shortcuts must never re-enter the global HID stream.
+    assert(!checkingPaste);
+    CheckPostedEvent(event);
+}
+
+static void MockPostEventToPid(pid_t pid, CGEventRef event) {
+    assert(checkingPaste);
+    assert(pid == pasteTargetPID);
+    CheckPostedEvent(event);
 }
 
 int main(void) {
@@ -113,8 +162,20 @@ int main(void) {
         DKSTPostBackspaces(2);
         DKSTPostKey(48);
         DKSTTypeText("a😀");
-        DKSTPostPasteShortcut();
-        assert(postedEvents == 12);
+        checkingPaste = true;
+        DKSTPostPasteShortcut(pasteTargetPID);
+        assert(pasteEvents == 4 && !commandHeld);
+        // A second paste must begin with a new chord and also release Command.
+        pasteEvents = 0;
+        DKSTPostPasteShortcut(pasteTargetPID);
+        assert(pasteEvents == 4 && !commandHeld);
+        checkingPaste = false;
+        assert(postedEvents == 18);
+        assert(pasteCommands == 2 && plainVEvents == 0);
+        // Invalid targets must not fall back to posting a bare V globally.
+        DKSTPostPasteShortcut(0);
+        DKSTPostPasteShortcut(-1);
+        assert(postedEvents == 18);
         assert(inputCalls == 1);
 
         __block bool inputSourceReadDone = false;

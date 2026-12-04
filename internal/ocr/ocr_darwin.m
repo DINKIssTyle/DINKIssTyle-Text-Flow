@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #import <Vision/Vision.h>
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -6,6 +7,11 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+extern void DKSTOCRWakeNotification(void);
+
+static id dkstWakeObserver = nil;
+static id dkstScreenWakeObserver = nil;
 
 static char *DKSTCopyUTF8String(NSString *value) {
     const char *utf8 = [value UTF8String];
@@ -19,10 +25,29 @@ static void DKSTSetVisionError(char **errorMessage, NSString *message) {
     *errorMessage = DKSTCopyUTF8String(message ?: @"Apple Vision OCR failed.");
 }
 
-static VNRecognizeTextRequest *DKSTTextRequest(void) {
+static void DKSTSetVisionNSError(char **errorMessage, NSError *error, NSString *fallback) {
+    if (error == nil) {
+        DKSTSetVisionError(errorMessage, fallback);
+        return;
+    }
+    NSString *description = error.localizedDescription.length > 0
+        ? error.localizedDescription
+        : (fallback ?: @"Apple Vision OCR failed.");
+    NSString *detailed = [NSString stringWithFormat:@"%@ (%@:%ld)",
+        description,
+        error.domain ?: @"Vision",
+        (long)error.code];
+    DKSTSetVisionError(errorMessage, detailed);
+}
+
+static VNRecognizeTextRequest *DKSTTextRequest(int usesCPUOnly) {
     VNRecognizeTextRequest *request = [[[VNRecognizeTextRequest alloc] init] autorelease];
     request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
     request.usesLanguageCorrection = YES;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    request.usesCPUOnly = usesCPUOnly != 0;
+#pragma clang diagnostic pop
     if (@available(macOS 13.0, *)) {
         request.revision = VNRecognizeTextRequestRevision3;
     }
@@ -44,7 +69,7 @@ static BOOL DKSTConfigureTextRequest(
     NSError *languageError = nil;
     NSArray<NSString *> *supported = [request supportedRecognitionLanguagesAndReturnError:&languageError];
     if (supported == nil) {
-        DKSTSetVisionError(errorMessage, languageError.localizedDescription);
+        DKSTSetVisionNSError(errorMessage, languageError, @"Apple Vision OCR could not query supported languages.");
         return NO;
     }
     if ([languageCode isEqualToString:@"auto"]) {
@@ -68,14 +93,19 @@ static BOOL DKSTConfigureTextRequest(
 static char *DKSTRecognizeCGImage(
     CGImageRef image,
     const char *language,
+    int usesCPUOnly,
     char **errorMessage
 ) {
     if (image == NULL) {
         DKSTSetVisionError(errorMessage, @"Apple Vision could not create an image for OCR.");
         return NULL;
     }
+    if (CGImageGetWidth(image) == 0 || CGImageGetHeight(image) == 0) {
+        DKSTSetVisionError(errorMessage, @"OCR image dimensions are empty.");
+        return NULL;
+    }
 
-    VNRecognizeTextRequest *request = DKSTTextRequest();
+    VNRecognizeTextRequest *request = DKSTTextRequest(usesCPUOnly);
     if (!DKSTConfigureTextRequest(request, language, errorMessage)) {
         return NULL;
     }
@@ -84,7 +114,7 @@ static char *DKSTRecognizeCGImage(
     NSError *performError = nil;
     BOOL performed = [handler performRequests:@[request] error:&performError];
     if (!performed) {
-        DKSTSetVisionError(errorMessage, performError.localizedDescription);
+        DKSTSetVisionNSError(errorMessage, performError, @"Apple Vision OCR request failed.");
         return NULL;
     }
 
@@ -175,11 +205,11 @@ char *DKSTVisionSupportedLanguages(char **errorMessage) {
         if (errorMessage != NULL) {
             *errorMessage = NULL;
         }
-        VNRecognizeTextRequest *request = DKSTTextRequest();
+        VNRecognizeTextRequest *request = DKSTTextRequest(0);
         NSError *error = nil;
         NSArray<NSString *> *languages = [request supportedRecognitionLanguagesAndReturnError:&error];
         if (languages == nil) {
-            DKSTSetVisionError(errorMessage, error.localizedDescription);
+            DKSTSetVisionNSError(errorMessage, error, @"Apple Vision OCR could not query supported languages.");
             return NULL;
         }
         NSArray<NSString *> *sorted = [languages sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
@@ -191,6 +221,7 @@ char *DKSTVisionRecognizeText(
     const unsigned char *bytes,
     size_t length,
     const char *language,
+    int usesCPUOnly,
     char **errorMessage
 ) {
     @autoreleasepool {
@@ -215,13 +246,13 @@ char *DKSTVisionRecognizeText(
             return NULL;
         }
 
-        char *recognized = DKSTRecognizeCGImage(image, language, errorMessage);
+        char *recognized = DKSTRecognizeCGImage(image, language, usesCPUOnly, errorMessage);
         CGImageRelease(image);
         return recognized;
     }
 }
 
-int DKSTVisionWarmUp(const char *language, char **errorMessage) {
+int DKSTVisionWarmUp(const char *language, int usesCPUOnly, char **errorMessage) {
     @autoreleasepool {
         if (errorMessage != NULL) {
             *errorMessage = NULL;
@@ -231,12 +262,64 @@ int DKSTVisionWarmUp(const char *language, char **errorMessage) {
             DKSTSetVisionError(errorMessage, @"Apple Vision OCR could not create its warm-up image.");
             return 0;
         }
-        char *recognized = DKSTRecognizeCGImage(image, language, errorMessage);
+        char *recognized = DKSTRecognizeCGImage(image, language, usesCPUOnly, errorMessage);
         CGImageRelease(image);
         if (recognized == NULL) {
             return 0;
         }
         free(recognized);
         return 1;
+    }
+}
+
+void DKSTInstallOCRPowerObserver(void) {
+    void (^install)(void) = ^{
+        @autoreleasepool {
+            NSNotificationCenter *center = [[NSWorkspace sharedWorkspace] notificationCenter];
+            if (dkstWakeObserver == nil) {
+                dkstWakeObserver = [[center addObserverForName:NSWorkspaceDidWakeNotification
+                                                        object:nil
+                                                         queue:nil
+                                                    usingBlock:^(NSNotification * _Nonnull note) {
+                    DKSTOCRWakeNotification();
+                }] retain];
+            }
+            if (dkstScreenWakeObserver == nil) {
+                dkstScreenWakeObserver = [[center addObserverForName:NSWorkspaceScreensDidWakeNotification
+                                                              object:nil
+                                                               queue:nil
+                                                          usingBlock:^(NSNotification * _Nonnull note) {
+                    DKSTOCRWakeNotification();
+                }] retain];
+            }
+        }
+    };
+    if ([NSThread isMainThread]) {
+        install();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), install);
+    }
+}
+
+void DKSTRemoveOCRPowerObserver(void) {
+    void (^remove)(void) = ^{
+        @autoreleasepool {
+            NSNotificationCenter *center = [[NSWorkspace sharedWorkspace] notificationCenter];
+            if (dkstWakeObserver != nil) {
+                [center removeObserver:dkstWakeObserver];
+                [dkstWakeObserver release];
+                dkstWakeObserver = nil;
+            }
+            if (dkstScreenWakeObserver != nil) {
+                [center removeObserver:dkstScreenWakeObserver];
+                [dkstScreenWakeObserver release];
+                dkstScreenWakeObserver = nil;
+            }
+        }
+    };
+    if ([NSThread isMainThread]) {
+        remove();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), remove);
     }
 }

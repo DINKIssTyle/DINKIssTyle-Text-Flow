@@ -27,6 +27,103 @@ static char* pinShotCopyError(NSError* error, const char* fallback) {
 	return strdup(fallback);
 }
 
+@interface DKSTPinShotCaptureState : NSObject {
+@public
+	dispatch_semaphore_t semaphore;
+	CGImageRef capturedImage;
+	char* errorMessage;
+	BOOL finished;
+	BOOL timedOut;
+}
+@property(nonatomic, retain) id filter;
+@property(nonatomic, retain) id configuration;
+- (void)completeWithImage:(CGImageRef)image error:(NSError*)error fallback:(const char*)fallback;
+- (void)completeWithErrorMessage:(const char*)message;
+@end
+
+@implementation DKSTPinShotCaptureState
+- (instancetype)init {
+	self = [super init];
+	if (self != nil) {
+		semaphore = dispatch_semaphore_create(0);
+	}
+	return self;
+}
+
+- (void)completeWithImage:(CGImageRef)image error:(NSError*)error fallback:(const char*)fallback {
+	@synchronized(self) {
+		if (finished) {
+			return;
+		}
+		finished = YES;
+		if (!timedOut) {
+			if (image != NULL) {
+				capturedImage = CGImageRetain(image);
+			} else {
+				errorMessage = pinShotCopyError(error, fallback);
+			}
+		}
+	}
+	dispatch_semaphore_signal(semaphore);
+}
+
+- (void)completeWithErrorMessage:(const char*)message {
+	@synchronized(self) {
+		if (finished) {
+			return;
+		}
+		finished = YES;
+		if (!timedOut) {
+			errorMessage = strdup(message);
+		}
+	}
+	dispatch_semaphore_signal(semaphore);
+}
+
+- (void)dealloc {
+	if (capturedImage != NULL) {
+		CGImageRelease(capturedImage);
+		capturedImage = NULL;
+	}
+	if (errorMessage != NULL) {
+		free(errorMessage);
+		errorMessage = NULL;
+	}
+	[_configuration release];
+	[_filter release];
+	if (semaphore != NULL) {
+		dispatch_release(semaphore);
+		semaphore = NULL;
+	}
+	[super dealloc];
+}
+@end
+
+static CGImageRef pinShotWaitForCaptureState(DKSTPinShotCaptureState* state, char** errorMessage) {
+	const int64_t timeoutNanos = 10LL * NSEC_PER_SEC;
+	long waited = dispatch_semaphore_wait(state->semaphore, dispatch_time(DISPATCH_TIME_NOW, timeoutNanos));
+	CGImageRef resultImage = NULL;
+	char* resultError = NULL;
+	@synchronized(state) {
+		if (waited != 0) {
+			state->timedOut = YES;
+			resultError = strdup("screen capture timed out");
+		} else if (state->capturedImage != NULL) {
+			resultImage = CGImageRetain(state->capturedImage);
+		} else if (state->errorMessage != NULL) {
+			resultError = strdup(state->errorMessage);
+		} else {
+			resultError = strdup("screen capture failed");
+		}
+	}
+	if (resultImage == NULL && errorMessage != NULL) {
+		*errorMessage = resultError != NULL ? resultError : strdup("screen capture failed");
+	} else if (resultError != NULL) {
+		free(resultError);
+	}
+	return resultImage;
+}
+
 static CGImageRef pinShotCaptureDisplayRegion(
 	CGDirectDisplayID displayID,
 	CGRect sourceRect,
@@ -36,11 +133,7 @@ static CGImageRef pinShotCaptureDisplayRegion(
 ) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
 	if (@available(macOS 26.0, *)) {
-		dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
-		__block CGImageRef capturedImage = NULL;
-		__block char* asynchronousError = NULL;
-		__block SCContentFilter* filter = nil;
-		__block SCScreenshotConfiguration* configuration = nil;
+		DKSTPinShotCaptureState* state = [[DKSTPinShotCaptureState alloc] init];
 
 		[SCShareableContent
 			getShareableContentExcludingDesktopWindows:NO
@@ -48,8 +141,7 @@ static CGImageRef pinShotCaptureDisplayRegion(
 			completionHandler:^(SCShareableContent* content, NSError* error) {
 				@autoreleasepool {
 					if (error != nil || content == nil) {
-						asynchronousError = pinShotCopyError(error, "unable to enumerate displays");
-						dispatch_semaphore_signal(semaphore);
+						[state completeWithImage:NULL error:error fallback:"unable to enumerate displays"];
 						return;
 					}
 					SCDisplay* targetDisplay = nil;
@@ -60,13 +152,12 @@ static CGImageRef pinShotCaptureDisplayRegion(
 						}
 					}
 					if (targetDisplay == nil) {
-						asynchronousError = strdup("selected display is unavailable");
-						dispatch_semaphore_signal(semaphore);
+						[state completeWithErrorMessage:"selected display is unavailable"];
 						return;
 					}
 
-					filter = [[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:@[]];
-					configuration = [[SCScreenshotConfiguration alloc] init];
+					SCContentFilter* filter = [[[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:@[]] autorelease];
+					SCScreenshotConfiguration* configuration = [[[SCScreenshotConfiguration alloc] init] autorelease];
 					configuration.width = pixelWidth;
 					configuration.height = pixelHeight;
 					configuration.showsCursor = NO;
@@ -85,21 +176,15 @@ static CGImageRef pinShotCaptureDisplayRegion(
 						localSourceRect.origin.y -= targetDisplay.frame.origin.y;
 					}
 					configuration.sourceRect = localSourceRect;
+					state.filter = filter;
+					state.configuration = configuration;
 
 					[SCScreenshotManager
 						captureScreenshotWithFilter:filter
 						configuration:configuration
 						completionHandler:^(SCScreenshotOutput* output, NSError* captureError) {
 							@autoreleasepool {
-								if (output.sdrImage != NULL) {
-									capturedImage = CGImageRetain(output.sdrImage);
-								} else {
-									asynchronousError = pinShotCopyError(
-										captureError,
-										"screen capture returned no image"
-									);
-								}
-								dispatch_semaphore_signal(semaphore);
+								[state completeWithImage:output.sdrImage error:captureError fallback:"screen capture returned no image"];
 							}
 						}
 					];
@@ -107,64 +192,34 @@ static CGImageRef pinShotCaptureDisplayRegion(
 			}
 		];
 
-		dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
-		[configuration release];
-		[filter release];
-		dispatch_release(semaphore);
-		if (capturedImage == NULL) {
-			*errorMessage = asynchronousError != NULL
-				? asynchronousError
-				: strdup("screen capture failed");
-		} else if (asynchronousError != NULL) {
-			free(asynchronousError);
-		}
+		CGImageRef capturedImage = pinShotWaitForCaptureState(state, errorMessage);
+		[state release];
 		return capturedImage;
 	}
 #endif
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150200
 	if (@available(macOS 15.2, *)) {
-		dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
-		__block CGImageRef capturedImage = NULL;
-		__block char* asynchronousError = NULL;
+		DKSTPinShotCaptureState* state = [[DKSTPinShotCaptureState alloc] init];
 
 		[SCScreenshotManager
 			captureImageInRect:sourceRect
 			completionHandler:^(CGImageRef image, NSError* captureError) {
 				@autoreleasepool {
-					if (image != NULL) {
-						capturedImage = CGImageRetain(image);
-					} else {
-						asynchronousError = pinShotCopyError(
-							captureError,
-							"screen capture returned no image"
-						);
-					}
-					dispatch_semaphore_signal(semaphore);
+					[state completeWithImage:image error:captureError fallback:"screen capture returned no image"];
 				}
 			}
 		];
 
-		dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
-		dispatch_release(semaphore);
-		if (capturedImage == NULL) {
-			*errorMessage = asynchronousError != NULL
-				? asynchronousError
-				: strdup("screen capture failed");
-		} else if (asynchronousError != NULL) {
-			free(asynchronousError);
-		}
+		CGImageRef capturedImage = pinShotWaitForCaptureState(state, errorMessage);
+		[state release];
 		return capturedImage;
 	}
 #endif
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
 	if (@available(macOS 14.0, *)) {
-		dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
-		__block CGImageRef capturedImage = NULL;
-		__block char* asynchronousError = NULL;
-		__block SCContentFilter* filter = nil;
-		__block SCStreamConfiguration* configuration = nil;
+		DKSTPinShotCaptureState* state = [[DKSTPinShotCaptureState alloc] init];
 
 		[SCShareableContent
 			getShareableContentExcludingDesktopWindows:NO
@@ -172,8 +227,7 @@ static CGImageRef pinShotCaptureDisplayRegion(
 			completionHandler:^(SCShareableContent* content, NSError* error) {
 				@autoreleasepool {
 					if (error != nil || content == nil) {
-						asynchronousError = pinShotCopyError(error, "unable to enumerate displays");
-						dispatch_semaphore_signal(semaphore);
+						[state completeWithImage:NULL error:error fallback:"unable to enumerate displays"];
 						return;
 					}
 
@@ -185,13 +239,12 @@ static CGImageRef pinShotCaptureDisplayRegion(
 						}
 					}
 					if (targetDisplay == nil) {
-						asynchronousError = strdup("selected display is unavailable");
-						dispatch_semaphore_signal(semaphore);
+						[state completeWithErrorMessage:"selected display is unavailable"];
 						return;
 					}
 
-					filter = [[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:@[]];
-					configuration = [[SCStreamConfiguration alloc] init];
+					SCContentFilter* filter = [[[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:@[]] autorelease];
+					SCStreamConfiguration* configuration = [[[SCStreamConfiguration alloc] init] autorelease];
 					CGRect localSourceRect = sourceRect;
 					localSourceRect.origin.x -= targetDisplay.frame.origin.x;
 					localSourceRect.origin.y -= targetDisplay.frame.origin.y;
@@ -200,21 +253,15 @@ static CGImageRef pinShotCaptureDisplayRegion(
 					configuration.height = pixelHeight;
 					configuration.scalesToFit = YES;
 					configuration.showsCursor = NO;
+					state.filter = filter;
+					state.configuration = configuration;
 
 					[SCScreenshotManager
 						captureImageWithFilter:filter
 						configuration:configuration
 						completionHandler:^(CGImageRef image, NSError* captureError) {
 							@autoreleasepool {
-								if (image != NULL) {
-									capturedImage = CGImageRetain(image);
-								} else {
-									asynchronousError = pinShotCopyError(
-										captureError,
-										"screen capture returned no image"
-									);
-								}
-								dispatch_semaphore_signal(semaphore);
+								[state completeWithImage:image error:captureError fallback:"screen capture returned no image"];
 							}
 						}
 					];
@@ -222,17 +269,8 @@ static CGImageRef pinShotCaptureDisplayRegion(
 			}
 		];
 
-		dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
-		[configuration release];
-		[filter release];
-		dispatch_release(semaphore);
-		if (capturedImage == NULL) {
-			*errorMessage = asynchronousError != NULL
-				? asynchronousError
-				: strdup("screen capture failed");
-		} else if (asynchronousError != NULL) {
-			free(asynchronousError);
-		}
+		CGImageRef capturedImage = pinShotWaitForCaptureState(state, errorMessage);
+		[state release];
 		return capturedImage;
 	}
 #endif

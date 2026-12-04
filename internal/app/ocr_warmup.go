@@ -49,7 +49,7 @@ func (a *App) scheduleOCRWarmUp(language string) {
 		if !isCurrent {
 			return
 		}
-		if err := ocr.WarmUp(language); err != nil {
+		if err := ocr.WarmUpContext(ctx, language); err != nil {
 			println("Apple Vision OCR warm-up failed:", err.Error())
 		}
 	}()

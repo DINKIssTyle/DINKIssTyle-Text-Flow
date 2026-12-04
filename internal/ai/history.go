@@ -17,6 +17,7 @@ type conversationTurn struct {
 type ConversationHistory struct {
 	mu sync.Mutex
 
+	generation   uint64
 	signature    string
 	requestScope string
 
@@ -61,6 +62,7 @@ func (history *ConversationHistory) prepareRequestLocked(request AssistRequest) 
 }
 
 func (history *ConversationHistory) resetLocked() {
+	history.generation++
 	history.signature = ""
 	history.requestScope = ""
 	history.resetTurnsLocked()

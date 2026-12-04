@@ -3,6 +3,7 @@
 package flowengine
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
@@ -14,13 +15,34 @@ import (
 )
 
 func TestNativeKeyboardTapLifecycleAndSyntheticInput(t *testing.T) {
+	runNativeKeyboardTest(t, "testdata/keyboard_tap_darwin.m")
+}
+
+func TestNativePasteDelivery(t *testing.T) {
+	if os.Getenv("DKST_TEST_NATIVE_DELIVERY") != "1" {
+		t.Skip("set DKST_TEST_NATIVE_DELIVERY=1 in a macOS GUI session to test WindowServer delivery")
+	}
+	runNativeKeyboardTest(t, "testdata/keyboard_paste_delivery_darwin.m")
+}
+
+func runNativeKeyboardTest(t *testing.T, source string) {
+	t.Helper()
 	executable := filepath.Join(t.TempDir(), "keyboard-tap-test")
-	compile := exec.Command("clang", "-fblocks", "-framework", "ApplicationServices", "-framework", "Cocoa", "-framework", "Carbon", "testdata/keyboard_tap_darwin.m", "-o", executable)
+	compile := exec.Command("clang", "-fblocks", "-framework", "ApplicationServices", "-framework", "Cocoa", "-framework", "Carbon", source, "-o", executable)
 	if output, err := compile.CombinedOutput(); err != nil {
 		t.Fatalf("compile native keyboard test: %v\n%s", err, output)
 	}
 	if output, err := exec.Command(executable).CombinedOutput(); err != nil {
 		t.Fatalf("native keyboard test: %v\n%s", err, output)
+	} else if len(output) > 0 {
+		t.Logf("%s", output)
+	}
+}
+
+func TestPasteSnippetFollowedByReturn(t *testing.T) {
+	actions := renderSnippetActions("wails3 task darwin:package:universal{{return}}")
+	if len(actions) != 2 || actions[0].text != "wails3 task darwin:package:universal" || actions[0].keyCode != 0 || actions[1].text != "" || actions[1].keyCode != 36 {
+		t.Fatalf("unexpected paste/return actions: %+v", actions)
 	}
 }
 

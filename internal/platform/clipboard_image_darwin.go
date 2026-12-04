@@ -8,19 +8,29 @@ package platform
 #import <Cocoa/Cocoa.h>
 
 static bool DKSTWritePNGToClipboard(const unsigned char *bytes, int length) {
-	@autoreleasepool {
-		if (bytes == NULL || length <= 0) {
-			return false;
-		}
-		NSData *data = [NSData dataWithBytes:bytes length:(NSUInteger)length];
-		NSImage *image = [[[NSImage alloc] initWithData:data] autorelease];
-		if (image == nil) {
-			return false;
-		}
-		NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
-		[pasteboard clearContents];
-		return [pasteboard writeObjects:@[image]];
+	if (bytes == NULL || length <= 0) {
+		return false;
 	}
+	__block bool ok = false;
+	void (^writeBlock)(void) = ^{
+		@autoreleasepool {
+			NSData *data = [NSData dataWithBytes:bytes length:(NSUInteger)length];
+			NSImage *image = [[[NSImage alloc] initWithData:data] autorelease];
+			if (image == nil) {
+				ok = false;
+				return;
+			}
+			NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+			[pasteboard clearContents];
+			ok = [pasteboard writeObjects:@[image]];
+		}
+	};
+	if ([NSThread isMainThread]) {
+		writeBlock();
+	} else {
+		dispatch_sync(dispatch_get_main_queue(), writeBlock);
+	}
+	return ok;
 }
 */
 import "C"

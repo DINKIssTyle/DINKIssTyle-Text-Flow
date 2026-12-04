@@ -30,9 +30,12 @@ static NSString *DKSTApplicationIconDataURL(NSImage *icon) {
         return @"";
     }
 
-    [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext *context =
         [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+    if (context == nil) {
+        return @"";
+    }
+    [NSGraphicsContext saveGraphicsState];
     [NSGraphicsContext setCurrentContext:context];
     [icon drawInRect:NSMakeRect(0, 0, iconSize, iconSize)
             fromRect:NSZeroRect
@@ -59,23 +62,24 @@ static char *DKSTRunningApplicationsJSON(void) {
             [[NSWorkspace sharedWorkspace] runningApplications];
 
         for (NSRunningApplication *application in applications) {
-            NSString *bundleID = [application bundleIdentifier] ?: @"";
-            NSString *name = [application localizedName] ?: @"";
-            if ([bundleID length] == 0 || [name length] == 0 ||
-                [seenBundleIDs containsObject:bundleID]) {
-                continue;
-            }
-            [seenBundleIDs addObject:bundleID];
+            @autoreleasepool {
+                NSString *bundleID = [application bundleIdentifier] ?: @"";
+                NSString *name = [application localizedName] ?: @"";
+                if ([bundleID length] == 0 || [name length] == 0 ||
+                    [seenBundleIDs containsObject:bundleID]) {
+                    continue;
+                }
+                [seenBundleIDs addObject:bundleID];
 
-            NSString *path = [[[application bundleURL] path] copy];
-            NSString *iconDataURL = DKSTApplicationIconDataURL([application icon]);
-            [result addObject:@{
-                @"name": name,
-                @"bundleId": bundleID,
-                @"path": path ?: @"",
-                @"iconDataUrl": iconDataURL ?: @""
-            }];
-            [path release];
+                NSString *path = [[application bundleURL] path] ?: @"";
+                NSString *iconDataURL = DKSTApplicationIconDataURL([application icon]);
+                [result addObject:@{
+                    @"name": name,
+                    @"bundleId": bundleID,
+                    @"path": path,
+                    @"iconDataUrl": iconDataURL ?: @""
+                }];
+            }
         }
 
         NSError *error = nil;

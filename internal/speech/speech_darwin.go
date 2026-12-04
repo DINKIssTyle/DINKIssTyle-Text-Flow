@@ -3,13 +3,17 @@
 package speech
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
+
+const macVoiceListTimeout = 15 * time.Second
 
 var macVoiceLinePattern = regexp.MustCompile(`^(.+?)\s{2,}([[:alnum:]_-]+)\s+#`)
 
@@ -32,7 +36,11 @@ function run() {
 `
 
 func ListNativeVoices() ([]Voice, error) {
-	output, err := exec.Command(
+	ctx, cancel := context.WithTimeout(context.Background(), macVoiceListTimeout)
+	defer cancel()
+
+	output, err := exec.CommandContext(
+		ctx,
 		"osascript",
 		"-l", "JavaScript",
 		"-e", macVoiceListScript,
@@ -57,7 +65,10 @@ func ListNativeVoices() ([]Voice, error) {
 }
 
 func listSayVoices() ([]Voice, error) {
-	output, err := exec.Command("say", "-v", "?").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), macVoiceListTimeout)
+	defer cancel()
+
+	output, err := exec.CommandContext(ctx, "say", "-v", "?").Output()
 	if err != nil {
 		return nil, fmt.Errorf("failed to list macOS speech voices: %w", err)
 	}
@@ -80,11 +91,11 @@ func listSayVoices() ([]Voice, error) {
 
 func StartNative(text string, voiceID string) (*exec.Cmd, error) {
 	voiceID = strings.TrimSpace(voiceID)
-	args := make([]string, 0, 3)
+	args := make([]string, 0, 4)
 	if voiceID != "" {
 		args = append(args, "-v", voiceID)
 	}
-	args = append(args, text)
+	args = append(args, "--", text)
 	cmd := exec.Command("say", args...)
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("failed to start say command: %w", err)

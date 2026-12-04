@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"dkst-text-flow/internal/flowengine"
 	"dkst-text-flow/internal/storage"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -284,6 +285,7 @@ func (a *App) ImportSnippetsAndAIPrompts(language string) (bool, error) {
 	}); err != nil {
 		return false, err
 	}
+	flowengine.InvalidatePendingExpansion()
 	return true, nil
 }
 

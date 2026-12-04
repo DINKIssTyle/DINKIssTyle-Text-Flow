@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"runtime"
 	"strings"
+	"time"
 
 	"dkst-text-flow/internal/ocr"
 	"dkst-text-flow/internal/platform"
@@ -557,8 +558,18 @@ func (a *App) finishOCRScreenRegionCapture(
 		SourceProcessID: sourceProcessID,
 		Loading:         true,
 	})
-	recognized, err := ocr.RecognizePNG(result.PNGData, settings.OCRRecognitionLanguage)
+	baseCtx := a.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ocrCtx, ocrCancel := context.WithTimeout(baseCtx, 90*time.Second)
+	defer ocrCancel()
+	recognized, err := ocr.RecognizePNGContext(ocrCtx, result.PNGData, settings.OCRRecognitionLanguage)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			hideOCRWindow()
+			return
+		}
 		a.showOCRWindow(OCRInvocation{SourceProcessID: sourceProcessID, Error: err.Error()})
 		return
 	}

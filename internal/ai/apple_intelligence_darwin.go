@@ -13,9 +13,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
-const appleIntelligenceHelperName = "DKSTAppleIntelligenceHelper"
+const (
+	appleIntelligenceHelperName      = "DKSTAppleIntelligenceHelper"
+	appleIntelligenceStatusTimeout   = 15 * time.Second
+	appleIntelligenceGenerateTimeout = 120 * time.Second
+)
 
 type appleIntelligenceProcessClient struct {
 	mu       sync.Mutex
@@ -100,7 +105,9 @@ func (c *appleIntelligenceProcessClient) invoke(request appleIntelligenceHelperR
 }
 
 func (c *appleIntelligenceProcessClient) invokeUntracked(request appleIntelligenceHelperRequest) (appleIntelligenceHelperResponse, error) {
-	return invokeAppleIntelligenceHelper(context.Background(), request)
+	ctx, cancel := context.WithTimeout(context.Background(), appleIntelligenceStatusTimeout)
+	defer cancel()
+	return invokeAppleIntelligenceHelper(ctx, request)
 }
 
 func (c *appleIntelligenceProcessClient) beginRequest() (context.Context, context.CancelFunc, int64) {
@@ -109,7 +116,7 @@ func (c *appleIntelligenceProcessClient) beginRequest() (context.Context, contex
 	if c.cancel != nil {
 		c.cancel()
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), appleIntelligenceGenerateTimeout)
 	c.activeID++
 	c.cancel = cancel
 	return ctx, cancel, c.activeID
@@ -143,6 +150,9 @@ func invokeAppleIntelligenceHelper(ctx context.Context, request appleIntelligenc
 	if err := cmd.Run(); err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return appleIntelligenceHelperResponse{}, context.Canceled
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return appleIntelligenceHelperResponse{}, errors.New("Apple Intelligence helper timed out")
 		}
 		detail := strings.TrimSpace(stderr.String())
 		if detail == "" {

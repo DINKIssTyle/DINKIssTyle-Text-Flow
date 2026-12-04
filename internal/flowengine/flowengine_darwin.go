@@ -37,17 +37,20 @@ type Store interface {
 }
 
 type engine struct {
-	mu            sync.Mutex
-	store         Store
-	onExpansion   func(storage.Snippet)
-	matcher       *flow.Matcher
-	running       bool
-	suppressInput bool
-	typingCount   int64
-	typingFlush   bool
-	generation    uint64
-	events        chan keyboardInput
-	workerOnce    sync.Once
+	mu              sync.Mutex
+	store           Store
+	onExpansion     func(storage.Snippet)
+	matcher         *flow.Matcher
+	running         bool
+	suppressInput   bool
+	typingCount     int64
+	typingFlush     bool
+	generation      uint64
+	snippetsCache   []storage.Snippet
+	snippetsValid   bool
+	snippetsVersion uint64
+	events          chan keyboardInput
+	workerOnce      sync.Once
 }
 
 type keyboardInput struct {
@@ -70,6 +73,9 @@ func SetExpansionHandler(handler func(storage.Snippet)) {
 func Start(store Store) bool {
 	keyboardEngine.mu.Lock()
 	keyboardEngine.store = store
+	keyboardEngine.snippetsValid = false
+	keyboardEngine.snippetsCache = nil
+	keyboardEngine.snippetsVersion++
 	keyboardEngine.mu.Unlock()
 	keyboardEngine.workerOnce.Do(func() {
 		go keyboardEngine.processKeyboardEvents()
@@ -118,7 +124,44 @@ func InvalidatePendingExpansion() {
 	keyboardEngine.mu.Lock()
 	keyboardEngine.generation++
 	keyboardEngine.matcher.Reset()
+	keyboardEngine.snippetsValid = false
+	keyboardEngine.snippetsCache = nil
+	keyboardEngine.snippetsVersion++
 	keyboardEngine.mu.Unlock()
+}
+
+// InvalidateSnippetsCache clears the in-memory snippet cache so the next
+// keystroke refreshes snippets from storage.
+func InvalidateSnippetsCache() {
+	keyboardEngine.mu.Lock()
+	keyboardEngine.snippetsValid = false
+	keyboardEngine.snippetsCache = nil
+	keyboardEngine.snippetsVersion++
+	keyboardEngine.mu.Unlock()
+}
+
+func (e *engine) cachedSnippets(store Store) ([]storage.Snippet, error) {
+	e.mu.Lock()
+	if e.snippetsValid {
+		cached := e.snippetsCache
+		e.mu.Unlock()
+		return cached, nil
+	}
+	version := e.snippetsVersion
+	e.mu.Unlock()
+
+	snippets, err := store.ListSnippets("")
+	if err != nil {
+		return nil, err
+	}
+
+	e.mu.Lock()
+	if e.snippetsVersion == version {
+		e.snippetsCache = snippets
+		e.snippetsValid = true
+	}
+	e.mu.Unlock()
+	return snippets, nil
 }
 
 //export DKSTKeyboardInput
@@ -178,7 +221,7 @@ func (e *engine) handleKeyboardInput(input keyboardInput) {
 	e.mu.Unlock()
 	e.recordTyping(store, 1)
 
-	snippets, err := store.ListSnippets("")
+	snippets, err := e.cachedSnippets(store)
 	if err != nil {
 		return
 	}
@@ -353,7 +396,9 @@ func (e *engine) executeSnippetActions(actions []snippetAction, usePaste bool, g
 				text := C.CString(action.text)
 				C.DKSTPasteText(text)
 				C.free(unsafe.Pointer(text))
-				time.Sleep(24 * time.Millisecond)
+				// Let the target consume the paste before a following Return/Tab
+				// action or another clipboard write is sent.
+				time.Sleep(150 * time.Millisecond)
 			} else {
 				// Bound native calls so pausing also cancels a long text action.
 				runes := []rune(action.text)

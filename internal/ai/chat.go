@@ -79,11 +79,6 @@ func RunAssistWithHistory(
 		return runOpenAICompatibleAssist(client, settings, request, nil)
 	}
 
-	history.mu.Lock()
-	defer history.mu.Unlock()
-	history.prepareLocked(settings)
-	history.prepareRequestLocked(request)
-
 	if settings.Provider == ProviderLMStudio {
 		return runLMStudioStatefulAssist(client, settings, request, history)
 	}
@@ -100,8 +95,18 @@ func runOpenAICompatibleAssist(
 	messages := []chatMessage{
 		{Role: "system", Content: BuildSystemPromptForRequest(request)},
 	}
+	var snapshotGen uint64
+	var snapshotSig string
+	var snapshotScope string
 	if history != nil {
+		history.mu.Lock()
+		history.prepareLocked(settings)
+		history.prepareRequestLocked(request)
 		messages = append(messages, history.openAIMessagesLocked(settings.HistoryCount)...)
+		snapshotGen = history.generation
+		snapshotSig = history.signature
+		snapshotScope = history.requestScope
+		history.mu.Unlock()
 	}
 	userContent := any(userPrompt)
 	if request.ImageDataURL != "" {
@@ -148,7 +153,13 @@ func runOpenAICompatibleAssist(
 		return AssistResult{}, err
 	}
 	if history != nil {
-		history.appendOpenAITurnLocked(userPrompt, content, settings.HistoryCount)
+		history.mu.Lock()
+		if history.generation == snapshotGen &&
+			history.signature == snapshotSig &&
+			history.requestScope == snapshotScope {
+			history.appendOpenAITurnLocked(userPrompt, content, settings.HistoryCount)
+		}
+		history.mu.Unlock()
 	}
 	return ParseAssistResultForRequest(content, request), nil
 }
@@ -191,10 +202,17 @@ func runLMStudioStatefulAssist(
 		}
 	}
 	systemPrompt := BuildSystemPromptForRequest(request)
+	history.mu.Lock()
+	history.prepareLocked(settings)
+	history.prepareRequestLocked(request)
 	previousResponseID := history.prepareLMStudioTurnLocked(
 		settings.HistoryCount,
 		systemPrompt,
 	)
+	snapshotGen := history.generation
+	snapshotSig := history.signature
+	snapshotScope := history.requestScope
+	history.mu.Unlock()
 	payload := lmStudioChatRequest{
 		Model:              settings.Model,
 		Input:              input,
@@ -233,7 +251,13 @@ func runLMStudioStatefulAssist(
 	if err != nil {
 		return AssistResult{}, err
 	}
-	history.commitLMStudioTurnLocked(responseID)
+	history.mu.Lock()
+	if history.generation == snapshotGen &&
+		history.signature == snapshotSig &&
+		history.requestScope == snapshotScope {
+		history.commitLMStudioTurnLocked(responseID)
+	}
+	history.mu.Unlock()
 	return ParseAssistResultForRequest(content, request), nil
 }
 

@@ -3,9 +3,11 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
 	"runtime"
 
 	appservice "dkst-text-flow/internal/app"
+	"dkst-text-flow/internal/ocr"
 	"dkst-text-flow/internal/windowing"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -31,6 +33,10 @@ var windowsMenuIcon []byte
 var windowsPausedMenuIcon []byte
 
 func main() {
+	if ocr.RunWorkerIfRequested(os.Args[1:]) {
+		return
+	}
+
 	// Wails does not expose WKWebViewConfiguration.writingToolsBehavior yet.
 	// Install the macOS hook before Wails creates any webviews.
 	windowing.DisableWritingTools()

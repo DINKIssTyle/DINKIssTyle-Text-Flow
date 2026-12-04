@@ -44,9 +44,13 @@ func (c *Client) MakeRequest(endpoint string, headers map[string]string, body st
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	const maxResponseBodyBytes = 32 << 20
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
 	if err != nil {
 		return "", err
+	}
+	if len(respBody) > maxResponseBodyBytes {
+		return "", fmt.Errorf("AI response exceeded maximum size (%d MiB)", maxResponseBodyBytes>>20)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return string(respBody), fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))

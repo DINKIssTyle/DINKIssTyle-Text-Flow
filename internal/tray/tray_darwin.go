@@ -10,21 +10,28 @@ package tray
 import "C"
 
 import (
+	"sync"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 type Manager struct {
+	mu      sync.Mutex
 	actions Actions
 	native  unsafe.Pointer
 }
 
-var activeManager *Manager
+var (
+	activeManagerMu sync.RWMutex
+	activeManager   *Manager
+)
 
 func New(_ *application.App, activeIcon []byte, pausedIcon []byte, actions Actions) *Manager {
 	manager := &Manager{actions: actions}
+	activeManagerMu.Lock()
 	activeManager = manager
+	activeManagerMu.Unlock()
 	if len(activeIcon) == 0 {
 		return manager
 	}
@@ -32,27 +39,35 @@ func New(_ *application.App, activeIcon []byte, pausedIcon []byte, actions Actio
 	if len(pausedIcon) > 0 {
 		pausedIconBytes = (*C.uchar)(unsafe.Pointer(&pausedIcon[0]))
 	}
-	manager.native = C.dkstSystemTrayCreate(
+	native := C.dkstSystemTrayCreate(
 		(*C.uchar)(unsafe.Pointer(&activeIcon[0])),
 		C.int(len(activeIcon)),
 		pausedIconBytes,
 		C.int(len(pausedIcon)),
 	)
+	manager.mu.Lock()
+	manager.native = native
+	manager.mu.Unlock()
 	return manager
 }
 
 func (m *Manager) UpdateState(state State) {
-	if m == nil || m.native == nil {
+	if m == nil {
 		return
 	}
-	C.dkstSystemTrayUpdateState(
-		m.native,
-		C.int(boolInt(state.FlowPaused)),
-		C.int(boolInt(state.Running)),
-		C.int(boolInt(state.AIEnabled)),
-		C.int(boolInt(state.PinShotEnabled)),
-		C.int(boolInt(state.OCREnabled)),
-	)
+	m.mu.Lock()
+	native := m.native
+	if native != nil {
+		C.dkstSystemTrayUpdateState(
+			native,
+			C.int(boolInt(state.FlowPaused)),
+			C.int(boolInt(state.Running)),
+			C.int(boolInt(state.AIEnabled)),
+			C.int(boolInt(state.PinShotEnabled)),
+			C.int(boolInt(state.OCREnabled)),
+		)
+	}
+	m.mu.Unlock()
 }
 
 func boolInt(value bool) int {
@@ -66,18 +81,26 @@ func (m *Manager) Destroy() {
 	if m == nil {
 		return
 	}
-	if m.native != nil {
-		C.dkstSystemTrayDestroy(m.native)
-		m.native = nil
+	m.mu.Lock()
+	native := m.native
+	m.native = nil
+	m.mu.Unlock()
+
+	if native != nil {
+		C.dkstSystemTrayDestroy(native)
 	}
+	activeManagerMu.Lock()
 	if activeManager == m {
 		activeManager = nil
 	}
+	activeManagerMu.Unlock()
 }
 
 //export dkstSystemTrayMenuSelected
 func dkstSystemTrayMenuSelected(itemID C.int) {
+	activeManagerMu.RLock()
 	manager := activeManager
+	activeManagerMu.RUnlock()
 	if manager == nil {
 		return
 	}
