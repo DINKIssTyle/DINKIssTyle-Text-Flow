@@ -700,6 +700,60 @@ button:not(:disabled):focus-visible {
     animation: hud-content-in 0.18s ease-out;
 }
 
+.hud-error {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 8px;
+    padding: 10px 10px 10px 11px;
+    border: 1px solid var(--danger-border);
+    border-radius: 10px;
+    background: var(--danger-bg);
+    color: var(--danger);
+    font-size: 12px;
+    line-height: 1.5;
+    animation: hud-content-in 0.18s ease-out;
+}
+
+.hud-error-icon {
+    flex: 0 0 auto;
+    margin-top: 1px;
+    font-size: 18px;
+}
+
+.hud-error-message {
+    min-width: 0;
+    max-height: 220px;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+.hud-error-close {
+    display: inline-grid;
+    width: 24px;
+    height: 24px;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: currentColor;
+}
+
+.hud-error-close:not(:disabled):hover {
+    border: 0;
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    box-shadow: none;
+}
+
+.hud-error-close .material-symbols-rounded {
+    font-size: 17px;
+    font-variation-settings: "wght" 500;
+}
+
 .hud-result-content {
     min-height: 0;
     overflow: visible;
@@ -2112,23 +2166,25 @@ h2 {
     left: 50%;
     z-index: 1200;
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     width: max-content;
-    max-width: min(420px, calc(100vw - 32px));
+    max-width: min(460px, calc(100vw - 32px));
+    max-height: min(220px, 40vh);
     box-sizing: border-box;
-    gap: 6px;
-    padding: 8px 8px 8px 11px;
+    gap: 8px;
+    padding: 9px 9px 9px 12px;
     border: 1px solid var(--danger-border);
     border-radius: 10px;
     background: var(--danger-bg);
     color: var(--danger);
     font-size: 12px;
-    line-height: 1.35;
+    line-height: 1.45;
     box-shadow: 0 8px 24px var(--modal-shadow);
     animation: toast-in 0.18s ease-out both;
 }
 
 .toast.success {
+    align-items: center;
     border-color: color-mix(in srgb, var(--good) 45%, var(--border));
     background: color-mix(in srgb, var(--good) 10%, var(--panel-bg));
     color: var(--good);
@@ -2141,7 +2197,12 @@ h2 {
 
 .toast .toast-message {
     min-width: 0;
+    max-height: min(196px, 36vh);
+    overflow-y: auto;
     overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    user-select: text;
+    -webkit-user-select: text;
 }
 
 .toast button {
@@ -2168,16 +2229,6 @@ h2 {
     font-variation-settings: "wght" 500;
 }
 
-.toast.hud-error-toast {
-    top: 50%;
-    right: auto;
-    bottom: auto;
-    left: 50%;
-    width: max-content;
-    max-width: min(340px, calc(100vw - 32px));
-    animation: hud-error-toast-in 0.18s ease-out both;
-}
-
 @keyframes toast-in {
     from {
         opacity: 0;
@@ -2186,17 +2237,6 @@ h2 {
     to {
         opacity: 1;
         transform: translate(-50%, 0);
-    }
-}
-
-@keyframes hud-error-toast-in {
-    from {
-        opacity: 0;
-        transform: translate(-50%, calc(-50% + 5px));
-    }
-    to {
-        opacity: 1;
-        transform: translate(-50%, -50%);
     }
 }
 

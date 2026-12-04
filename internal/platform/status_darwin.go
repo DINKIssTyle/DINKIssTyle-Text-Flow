@@ -652,6 +652,68 @@ static void DKSTPostPasteShortcutToPID(pid_t pid) {
     DKSTPostCommandShortcutToPID(pid, (CGKeyCode)9);
 }
 
+static int DKSTElementHasAttribute(AXUIElementRef element, CFStringRef attribute) {
+    if (element == NULL || attribute == NULL) {
+        return 0;
+    }
+    CFTypeRef value = NULL;
+    AXError err = AXUIElementCopyAttributeValue(element, attribute, &value);
+    if (err == kAXErrorSuccess && value != NULL) {
+        CFRelease(value);
+        return 1;
+    }
+    if (value != NULL) {
+        CFRelease(value);
+    }
+    return 0;
+}
+
+static int DKSTIsWebOrDOMElement(AXUIElementRef element) {
+    if (element == NULL) {
+        return 0;
+    }
+    if (DKSTElementHasAttribute(element, CFSTR("AXDOMClassList")) ||
+        DKSTElementHasAttribute(element, CFSTR("AXDOMIdentifier"))) {
+        return 1;
+    }
+
+    AXUIElementRef current = (AXUIElementRef)CFRetain(element);
+    int isWeb = 0;
+    for (int depth = 0; depth < 16 && current != NULL; depth++) {
+        DKSTSetAXTimeout(current);
+        CFTypeRef roleValue = NULL;
+        AXError roleError = AXUIElementCopyAttributeValue(current, kAXRoleAttribute, &roleValue);
+        if (roleError == kAXErrorSuccess && roleValue != NULL) {
+            if (CFGetTypeID(roleValue) == CFStringGetTypeID()) {
+                NSString *role = (__bridge NSString *)roleValue;
+                if ([role isEqualToString:@"AXWebArea"]) {
+                    isWeb = 1;
+                }
+            }
+            CFRelease(roleValue);
+        }
+        if (isWeb) {
+            break;
+        }
+
+        CFTypeRef parentValue = NULL;
+        AXError parentError = AXUIElementCopyAttributeValue(current, kAXParentAttribute, &parentValue);
+        CFRelease(current);
+        current = NULL;
+        if (parentError != kAXErrorSuccess || parentValue == NULL || CFGetTypeID(parentValue) != AXUIElementGetTypeID()) {
+            if (parentValue != NULL) {
+                CFRelease(parentValue);
+            }
+            break;
+        }
+        current = (AXUIElementRef)parentValue;
+    }
+    if (current != NULL) {
+        CFRelease(current);
+    }
+    return isWeb;
+}
+
 static int DKSTReplaceTextByAccessibilityForPID(pid_t pid, const char *replacement) {
     @autoreleasepool {
         if (pid <= 0 || pid == getpid() || replacement == NULL) {
@@ -676,65 +738,53 @@ static int DKSTReplaceTextByAccessibilityForPID(pid_t pid, const char *replaceme
         }
         DKSTSetAXTimeout(focused);
 
-        CFTypeRef valueRef = NULL;
-        AXError valueError = AXUIElementCopyAttributeValue(
-            focused,
-            kAXValueAttribute,
-            &valueRef
-        );
-        if (valueError != kAXErrorSuccess || valueRef == NULL || CFGetTypeID(valueRef) != CFStringGetTypeID()) {
-            if (valueRef != NULL) {
-                CFRelease(valueRef);
-            }
+        // Web/Electron rich-text editors (contenteditable, ProseMirror, TipTap, etc.)
+        // handle Cmd+V paste safely without corrupting surrounding nodes or formatting.
+        if (DKSTIsWebOrDOMElement(focused)) {
             CFRelease(focused);
             return 0;
         }
 
-        NSString *current = (__bridge NSString *)valueRef;
-        CFRange selectedRange = CFRangeMake([current length], 0);
-        CFTypeRef rangeRef = NULL;
-        AXError rangeError = AXUIElementCopyAttributeValue(
+        // Only replace via kAXSelectedTextAttribute (never rewrite kAXValueAttribute,
+        // which overwrites the entire document/post and strips rich-text formatting).
+        Boolean isSettable = false;
+        AXError settableError = AXUIElementIsAttributeSettable(
             focused,
-            kAXSelectedTextRangeAttribute,
-            &rangeRef
+            kAXSelectedTextAttribute,
+            &isSettable
         );
-        if (rangeError == kAXErrorSuccess && rangeRef != NULL && CFGetTypeID(rangeRef) == AXValueGetTypeID()) {
-            AXValueGetValue((AXValueRef)rangeRef, kAXValueCFRangeType, &selectedRange);
-        }
-        if (rangeRef != NULL) {
-            CFRelease(rangeRef);
+        if (settableError != kAXErrorSuccess || !isSettable) {
+            CFRelease(focused);
+            return 0;
         }
 
-        NSUInteger length = [current length];
-        NSUInteger location = selectedRange.location < 0 ? length : (NSUInteger)selectedRange.location;
-        NSUInteger rangeLength = selectedRange.length < 0 ? 0 : (NSUInteger)selectedRange.length;
-        if (location > length) {
-            location = length;
+        CFTypeRef selectedRef = NULL;
+        AXError selectedError = AXUIElementCopyAttributeValue(
+            focused,
+            kAXSelectedTextAttribute,
+            &selectedRef
+        );
+        if (selectedError != kAXErrorSuccess || selectedRef == NULL || CFGetTypeID(selectedRef) != CFStringGetTypeID()) {
+            if (selectedRef != NULL) {
+                CFRelease(selectedRef);
+            }
+            CFRelease(focused);
+            return 0;
         }
-        if (location + rangeLength > length) {
-            rangeLength = length - location;
+        NSUInteger selectedLength = [(__bridge NSString *)selectedRef length];
+        CFRelease(selectedRef);
+        if (selectedLength == 0) {
+            CFRelease(focused);
+            return 0;
         }
 
         NSString *insert = [NSString stringWithUTF8String:replacement] ?: @"";
-        NSMutableString *next = [current mutableCopy];
-        [next replaceCharactersInRange:NSMakeRange(location, rangeLength) withString:insert];
-
         AXError setError = AXUIElementSetAttributeValue(
             focused,
-            kAXValueAttribute,
-            (__bridge CFTypeRef)next
+            kAXSelectedTextAttribute,
+            (__bridge CFTypeRef)insert
         );
-        if (setError == kAXErrorSuccess) {
-            CFRange nextRange = CFRangeMake((CFIndex)(location + [insert length]), 0);
-            AXValueRef nextRangeValue = AXValueCreate(kAXValueCFRangeType, &nextRange);
-            if (nextRangeValue != NULL) {
-                AXUIElementSetAttributeValue(focused, kAXSelectedTextRangeAttribute, nextRangeValue);
-                CFRelease(nextRangeValue);
-            }
-        }
 
-        [next release];
-        CFRelease(valueRef);
         CFRelease(focused);
         return setError == kAXErrorSuccess ? 1 : 0;
     }

@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -53,9 +54,50 @@ func (c *Client) MakeRequest(endpoint string, headers map[string]string, body st
 		return "", fmt.Errorf("AI response exceeded maximum size (%d MiB)", maxResponseBodyBytes>>20)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return string(respBody), fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
+		return string(respBody), formatHTTPError("HTTP", resp.StatusCode, respBody)
 	}
 	return string(respBody), nil
+}
+
+func formatHTTPError(prefix string, statusCode int, body []byte) error {
+	detail := extractAPIErrorMessage(body)
+	if detail == "" {
+		return fmt.Errorf("%s %d", prefix, statusCode)
+	}
+	return fmt.Errorf("%s %d: %s", prefix, statusCode, detail)
+}
+
+func extractAPIErrorMessage(body []byte) string {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return ""
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &payload); err == nil && payload != nil {
+		if rawErr, ok := payload["error"]; ok {
+			switch typed := rawErr.(type) {
+			case string:
+				if msg := strings.TrimSpace(typed); msg != "" {
+					return msg
+				}
+			case map[string]any:
+				if msg, ok := typed["message"].(string); ok && strings.TrimSpace(msg) != "" {
+					return strings.TrimSpace(msg)
+				}
+				if msg, ok := typed["detail"].(string); ok && strings.TrimSpace(msg) != "" {
+					return strings.TrimSpace(msg)
+				}
+			}
+		}
+		for _, key := range []string{"message", "detail"} {
+			if msg, ok := payload[key].(string); ok && strings.TrimSpace(msg) != "" {
+				return strings.TrimSpace(msg)
+			}
+		}
+	}
+
+	return trimmed
 }
 
 func (c *Client) Cancel() {

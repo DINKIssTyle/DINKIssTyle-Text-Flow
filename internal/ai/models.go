@@ -110,7 +110,7 @@ func FetchModels(provider, endpoint, apiKey string) ([]ModelInfo, error) {
 		return nil, errors.New("model list response is too large")
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("model server returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, formatHTTPError("model server returned HTTP", resp.StatusCode, body)
 	}
 	models, err := parseModelList(body)
 	if err != nil {
@@ -139,7 +139,7 @@ func UnloadModel(provider, endpoint, apiKey, instanceID string) error {
 		return fmt.Errorf("read model unload response: %w", err)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("model server returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return formatHTTPError("model server returned HTTP", resp.StatusCode, body)
 	}
 	return nil
 }

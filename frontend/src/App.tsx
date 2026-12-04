@@ -1510,7 +1510,7 @@ function MainApp({ hudMode }: { hudMode: 'ai' | 'ocr' | null }) {
 
     useEffect(() => {
         resizeAIHUD();
-    }, [aiResult, aiReplacement, aiRunning, aiScreenshot, aiScreenshotCapturing, ocrText, ocrLoading, windowMode, aiElapsedMs, aiTTSSynthesizing, aiTTSAudioReady]);
+    }, [aiResult, aiReplacement, aiRunning, aiScreenshot, aiScreenshotCapturing, ocrText, ocrLoading, windowMode, aiElapsedMs, aiTTSSynthesizing, aiTTSAudioReady, error]);
 
     useEffect(() => {
         return () => {
@@ -3140,6 +3140,21 @@ function MainApp({ hudMode }: { hudMode: 'ai' | 'ocr' | null }) {
                                     )}
                                 </div>}
                             </div>
+                            {error && ocrText && (
+                                <div className="hud-error" role="alert">
+                                    <span className="material-symbols-rounded hud-error-icon" aria-hidden="true">error</span>
+                                    <div className="hud-error-message">{error}</div>
+                                    <button
+                                        type="button"
+                                        className="hud-error-close"
+                                        onClick={() => setError('')}
+                                        aria-label={t('close')}
+                                        title={t('close')}
+                                    >
+                                        <span className="material-symbols-rounded" aria-hidden="true">close</span>
+                                    </button>
+                                </div>
+                            )}
                         </section>
                     ) : (
                     <section className="ai-hud">
@@ -3222,6 +3237,21 @@ function MainApp({ hudMode }: { hudMode: 'ai' | 'ocr' | null }) {
                             </button>
                         </form>
                         {aiRunning && <AIProgressStatus elapsedMs={aiElapsedMs} t={t} />}
+                        {error && (
+                            <div className="hud-error" role="alert">
+                                <span className="material-symbols-rounded hud-error-icon" aria-hidden="true">error</span>
+                                <div className="hud-error-message">{error}</div>
+                                <button
+                                    type="button"
+                                    className="hud-error-close"
+                                    onClick={() => setError('')}
+                                    aria-label={t('close')}
+                                    title={t('close')}
+                                >
+                                    <span className="material-symbols-rounded" aria-hidden="true">close</span>
+                                </button>
+                            </div>
+                        )}
                         {(aiResult || aiReplacement) && (
                             <div className="ai-result hud-result">
                                 <div className="hud-result-content">
@@ -3617,6 +3647,21 @@ function MainApp({ hudMode }: { hudMode: 'ai' | 'ocr' | null }) {
                             </div>
                         </form>
                         {aiRunning && <AIProgressStatus elapsedMs={aiElapsedMs} t={t} />}
+                        {error && (
+                            <div className="hud-error" role="alert">
+                                <span className="material-symbols-rounded hud-error-icon" aria-hidden="true">error</span>
+                                <div className="hud-error-message">{error}</div>
+                                <button
+                                    type="button"
+                                    className="hud-error-close"
+                                    onClick={() => setError('')}
+                                    aria-label={t('close')}
+                                    title={t('close')}
+                                >
+                                    <span className="material-symbols-rounded" aria-hidden="true">close</span>
+                                </button>
+                            </div>
+                        )}
                         {(aiResult || aiReplacement) && (
                             <div className="ai-result">
                                 {aiResult && <p>{aiResult}</p>}
@@ -4422,8 +4467,8 @@ function MainApp({ hudMode }: { hudMode: 'ai' | 'ocr' | null }) {
                     </section>
                 )}
 
-                {error ? (
-                    <div className={`toast ${windowMode === 'hud' ? 'hud-error-toast' : ''}`} role="alert">
+                {windowMode !== 'hud' && (error ? (
+                    <div className="toast" role="alert">
                         <span className="toast-message">{error}</span>
                         <button
                             type="button"
@@ -4439,7 +4484,7 @@ function MainApp({ hudMode }: { hudMode: 'ai' | 'ocr' | null }) {
                         <span className="material-symbols-rounded" aria-hidden="true">check_circle</span>
                         <span>{saveToast.message}</span>
                     </div>
-                )}
+                ))}
             </main>
 
             {appPickerTarget && (
