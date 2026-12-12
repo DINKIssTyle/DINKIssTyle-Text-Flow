@@ -2271,6 +2271,99 @@ h2 {
     place-items: center;
 }
 
+.phonon-backdrop {
+    z-index: 23;
+    place-items: center;
+}
+
+.phonon-modal {
+    width: min(760px, 100%);
+    max-height: calc(100vh - 36px);
+    padding: 20px;
+    gap: 12px;
+}
+
+.phonon-header,
+.phonon-language-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.phonon-header h2,
+.phonon-modal p {
+    margin: 0;
+}
+
+.phonon-token-section {
+    display: flex;
+    align-items: end;
+    gap: 10px;
+}
+
+.phonon-token-section label {
+    flex: 1;
+    display: grid;
+    gap: 6px;
+}
+
+.phonon-language-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.phonon-language {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--subtle-bg);
+}
+
+.phonon-language.installed {
+    border-color: var(--good);
+}
+
+.phonon-language-title span {
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.phonon-language progress {
+    width: 100%;
+    accent-color: var(--primary);
+}
+
+.phonon-link {
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--primary);
+    text-align: start;
+    text-decoration: underline;
+    font-size: 11px;
+}
+
+.phonon-error {
+    color: var(--danger);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.phonon-verified {
+    color: var(--good);
+    font-size: 12px;
+}
+
+@media (max-width: 580px) {
+    .phonon-language-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .phonon-token-section { flex-wrap: wrap; }
+}
+
 .app-picker-backdrop {
     z-index: 21;
     place-items: center;

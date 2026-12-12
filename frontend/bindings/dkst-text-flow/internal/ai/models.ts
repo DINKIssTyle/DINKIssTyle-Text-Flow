@@ -68,7 +68,7 @@ export interface Settings {
     "ttsEnabled": boolean;
 
     /**
-     * "os" or "supertonic3"
+     * "os", "supertonic3", or "phonon"
      */
     "ttsEngine": string;
 
@@ -111,6 +111,8 @@ export interface Settings {
      * Speech speed factor (0.7 - 2.0)
      */
     "ttsSpeed": number;
+    "ttsPhononLanguage": string;
+    "ttsPhononSpeed": number;
 
     /**
      * Number of denoising steps (5 - 12)

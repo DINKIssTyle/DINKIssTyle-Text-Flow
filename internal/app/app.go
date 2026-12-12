@@ -17,6 +17,7 @@ import (
 	"dkst-text-flow/internal/hotkey"
 	"dkst-text-flow/internal/loginitem"
 	"dkst-text-flow/internal/ocr"
+	"dkst-text-flow/internal/phonon"
 	"dkst-text-flow/internal/platform"
 	"dkst-text-flow/internal/speech"
 	"dkst-text-flow/internal/storage"
@@ -103,6 +104,8 @@ type App struct {
 	ttsCancel               context.CancelFunc
 	ttsActiveID             uint64
 	ttsMu                   sync.Mutex
+	phononMu                sync.Mutex
+	phononService           *phonon.Service
 	ttsSynthesisMu          sync.Mutex
 	ttsAudioMu              sync.RWMutex
 	lastTTSAudio            []byte
@@ -214,6 +217,7 @@ func (a *App) ServiceShutdown() error {
 	flowengine.Stop()
 	a.StopSpeaking()
 	ai.CancelTTSModelDownload()
+	a.ClosePhononInstaller()
 	a.ttsSynthesisMu.Lock()
 	a.supertonicEngineMu.Lock()
 	if a.supertonicEngine != nil {
@@ -1333,6 +1337,34 @@ func (a *App) speakWithSettings(text string, settings ai.Settings, requireEnable
 			_ = cmd.Wait()
 			a.finishSpeaking(id, cmd)
 		}(speechID, cmd)
+
+	case "phonon":
+		a.ttsSynthesisMu.Lock()
+		defer a.ttsSynthesisMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		service, err := a.getPhononService()
+		if err != nil {
+			return err
+		}
+		data, err := service.Synthesize(ctx, text, settings.TTSPhononLanguage, settings.TTSPhononSpeed)
+		if err != nil {
+			return fmt.Errorf("Phonon: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		path, err := writeTemporaryTTSAudio(data)
+		if err != nil {
+			return err
+		}
+		a.setLastTTSAudio(data)
+		if err := a.startTemporaryTTSAudioPlayback(ctx, speechID, path); err != nil {
+			a.clearLastTTSAudio()
+			return err
+		}
+		playbackStarted = true
 
 	case "supertonic3":
 		if err := ctx.Err(); err != nil {

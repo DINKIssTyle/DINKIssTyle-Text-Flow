@@ -17,26 +17,25 @@ static int DKSTLaunchAtLoginEnabled(void) {
 }
 
 static char* DKSTSetLaunchAtLoginEnabled(int enabled) {
-    if (!@available(macOS 13.0, *)) {
-        return enabled ? strdup("Launch at login requires macOS 13 or newer") : NULL;
-    }
+    if (@available(macOS 13.0, *)) {
+        SMAppService *service = [SMAppService mainAppService];
+        BOOL isEnabled = service.status == SMAppServiceStatusEnabled;
+        if ((enabled && isEnabled) || (!enabled && !isEnabled)) {
+            return NULL;
+        }
 
-    SMAppService *service = [SMAppService mainAppService];
-    BOOL isEnabled = service.status == SMAppServiceStatusEnabled;
-    if ((enabled && isEnabled) || (!enabled && !isEnabled)) {
-        return NULL;
-    }
+        NSError *error = nil;
+        BOOL ok = enabled
+            ? [service registerAndReturnError:&error]
+            : [service unregisterAndReturnError:&error];
+        if (ok) {
+            return NULL;
+        }
 
-    NSError *error = nil;
-    BOOL ok = enabled
-        ? [service registerAndReturnError:&error]
-        : [service unregisterAndReturnError:&error];
-    if (ok) {
-        return NULL;
+        NSString *message = error.localizedDescription ?: @"Could not update launch at login";
+        return strdup([message UTF8String]);
     }
-
-    NSString *message = error.localizedDescription ?: @"Could not update launch at login";
-    return strdup([message UTF8String]);
+    return enabled ? strdup("Launch at login requires macOS 13 or newer") : NULL;
 }
 */
 import "C"

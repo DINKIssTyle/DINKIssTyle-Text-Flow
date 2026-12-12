@@ -76,13 +76,20 @@ func RunAssistWithHistory(
 		if history != nil {
 			history.Reset()
 		}
+		if settings.Provider == ProviderAnthropic {
+			return runAnthropicAssist(client, settings, request, nil)
+		}
 		return runOpenAICompatibleAssist(client, settings, request, nil)
 	}
 
-	if settings.Provider == ProviderLMStudio {
+	switch settings.Provider {
+	case ProviderLMStudio:
 		return runLMStudioStatefulAssist(client, settings, request, history)
+	case ProviderAnthropic:
+		return runAnthropicAssist(client, settings, request, history)
+	default:
+		return runOpenAICompatibleAssist(client, settings, request, history)
 	}
-	return runOpenAICompatibleAssist(client, settings, request, history)
 }
 
 func runOpenAICompatibleAssist(
@@ -143,7 +150,11 @@ func runOpenAICompatibleAssist(
 		headers["Authorization"] = "Bearer " + settings.APIKey
 	}
 
-	responseText, err := client.MakeRequest(ChatCompletionsEndpoint(settings.Endpoint), headers, string(body))
+	responseText, err := client.MakeRequest(
+		ChatCompletionsEndpointForProvider(settings.Provider, settings.Endpoint),
+		headers,
+		string(body),
+	)
 	if err != nil {
 		return AssistResult{}, err
 	}
@@ -317,9 +328,13 @@ func ExtractLMStudioChatContent(responseText string) (string, string, error) {
 }
 
 func ChatCompletionsEndpoint(endpoint string) string {
+	return ChatCompletionsEndpointForProvider(ProviderOpenAI, endpoint)
+}
+
+func ChatCompletionsEndpointForProvider(provider, endpoint string) string {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
-		endpoint = DefaultEndpoint
+		endpoint = DefaultEndpointForProvider(provider)
 	}
 	if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
 		endpoint = "http://" + endpoint

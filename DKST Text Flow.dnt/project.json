@@ -15,7 +15,7 @@
     "notarize" : true,
     "signDiskImage" : true,
     "signingIdentity" : "Developer ID Application: Nomin Park (QQ3GJ5KGP2)",
-    "volumeName" : "DKST Text Flow Alpha",
+    "volumeName" : "DKST Text Flow",
     "windowHeight" : 447,
     "windowWidth" : 620
   },

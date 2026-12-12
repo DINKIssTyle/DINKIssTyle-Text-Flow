@@ -3,16 +3,33 @@ package ai
 import (
 	"runtime"
 	"strings"
+
+	"dkst-text-flow/internal/phonon"
 )
 
 const (
 	ProviderOpenAI            = "openai"
 	ProviderLMStudio          = "lmstudio"
+	ProviderAnthropic         = "anthropic"
+	ProviderOMLX              = "omlx"
 	ProviderAppleIntelligence = "apple_intelligence"
 
-	DefaultEndpoint    = "http://localhost:1234"
-	DefaultTemperature = 0.0
+	DefaultEndpoint          = "http://localhost:1234"
+	DefaultAnthropicEndpoint = "https://api.anthropic.com"
+	DefaultOMLXEndpoint      = "http://localhost:8000"
+	DefaultTemperature       = 0.0
 )
+
+func DefaultEndpointForProvider(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case ProviderAnthropic:
+		return DefaultAnthropicEndpoint
+	case ProviderOMLX:
+		return DefaultOMLXEndpoint
+	default:
+		return DefaultEndpoint
+	}
+}
 
 var defaultMacPasteReplacementBundleIDs = []string{
 	"com.apple.Terminal",
@@ -44,7 +61,7 @@ type Settings struct {
 
 	// TTS Settings
 	TTSEnabled          bool    `json:"ttsEnabled"`
-	TTSEngine           string  `json:"ttsEngine"`           // "os" or "supertonic3"
+	TTSEngine           string  `json:"ttsEngine"`           // "os", "supertonic3", or "phonon"
 	TTSEndpoint         string  `json:"ttsEndpoint"`         // e.g., "http://localhost:7788"
 	TTSVoice            string  `json:"ttsVoice"`            // e.g., "default" or "M1", "F1", etc.
 	TTSOSVoice          string  `json:"ttsOsVoice"`          // OS-specific persistent voice identifier
@@ -53,7 +70,9 @@ type Settings struct {
 	TTSShortcut         string  `json:"ttsShortcut"`         // Hotkey for TTS reading
 	TTSShowAudioActions bool    `json:"ttsShowAudioActions"` // Show replay/save controls for synthesized audio
 	TTSSpeed            float64 `json:"ttsSpeed"`            // Speech speed factor (0.7 - 2.0)
-	TTSSteps            int     `json:"ttsSteps"`            // Number of denoising steps (5 - 12)
+	TTSPhononLanguage   string  `json:"ttsPhononLanguage"`
+	TTSPhononSpeed      int     `json:"ttsPhononSpeed"`
+	TTSSteps            int     `json:"ttsSteps"` // Number of denoising steps (5 - 12)
 }
 
 type ContextKind string
@@ -128,6 +147,7 @@ func DefaultSettings() Settings {
 		TTSShowAudioActions: true,
 		TTSSpeed:            1.05,
 		TTSSteps:            8,
+		TTSPhononLanguage:   "en",
 	}
 }
 
@@ -138,7 +158,7 @@ func NormalizeSettings(settings Settings) Settings {
 
 	settings.Endpoint = strings.TrimSpace(settings.Endpoint)
 	if settings.Endpoint == "" {
-		settings.Endpoint = defaults.Endpoint
+		settings.Endpoint = DefaultEndpointForProvider(settings.Provider)
 	}
 
 	settings.Model = strings.TrimSpace(settings.Model)
@@ -184,8 +204,18 @@ func NormalizeSettings(settings Settings) Settings {
 	if settings.TTSEngine == "" {
 		settings.TTSEngine = "os"
 	}
-	if settings.TTSEngine != "os" && settings.TTSEngine != "supertonic3" {
+	if settings.TTSEngine != "os" && settings.TTSEngine != "supertonic3" && settings.TTSEngine != "phonon" {
 		settings.TTSEngine = "os"
+	}
+
+	if !phonon.SupportsLanguage(settings.TTSPhononLanguage) {
+		settings.TTSPhononLanguage = "en"
+	}
+	if settings.TTSPhononSpeed < -5 {
+		settings.TTSPhononSpeed = -5
+	}
+	if settings.TTSPhononSpeed > 5 {
+		settings.TTSPhononSpeed = 5
 	}
 
 	settings.TTSEndpoint = strings.TrimSpace(settings.TTSEndpoint)
@@ -234,13 +264,13 @@ func isLegacyMacPasteReplacementDefault(bundleIDs []string) bool {
 }
 
 func normalizeProvider(provider string, goos string) string {
-	provider = strings.TrimSpace(provider)
+	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider == "" {
 		provider = ProviderOpenAI
 	}
-	if provider != ProviderOpenAI &&
-		provider != ProviderLMStudio &&
-		provider != ProviderAppleIntelligence {
+	switch provider {
+	case ProviderOpenAI, ProviderLMStudio, ProviderAnthropic, ProviderOMLX, ProviderAppleIntelligence:
+	default:
 		provider = ProviderOpenAI
 	}
 	if goos != "darwin" && provider == ProviderAppleIntelligence {

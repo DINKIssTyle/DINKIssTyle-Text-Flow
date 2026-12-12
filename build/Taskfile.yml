@@ -216,22 +216,22 @@ tasks:
   frontend:dev:npm:
     dir: frontend
     cmds:
-      - npm run dev -- --port {{.VITE_PORT}} --strictPort {{if eq OS "windows"}}--host 127.0.0.1{{end}}
+      - npm run dev -- --port {{.VITE_PORT}} --strictPort --host 127.0.0.1
 
   frontend:dev:yarn:
     dir: frontend
     cmds:
-      - yarn dev --port {{.VITE_PORT}} --strictPort {{if eq OS "windows"}}--host 127.0.0.1{{end}}
+      - yarn dev --port {{.VITE_PORT}} --strictPort --host 127.0.0.1
 
   frontend:dev:pnpm:
     dir: frontend
     cmds:
-      - pnpm dev --port {{.VITE_PORT}} --strictPort {{if eq OS "windows"}}--host 127.0.0.1{{end}}
+      - pnpm dev --port {{.VITE_PORT}} --strictPort --host 127.0.0.1
 
   frontend:dev:bun:
     dir: frontend
     cmds:
-      - bun run dev --port {{.VITE_PORT}} --strictPort {{if eq OS "windows"}}--host 127.0.0.1{{end}}
+      - bun run dev --port {{.VITE_PORT}} --strictPort --host 127.0.0.1
 
   update:build-assets:
     summary: Updates the build assets

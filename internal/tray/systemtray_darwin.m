@@ -14,7 +14,6 @@ extern void dkstSystemTrayMenuSelected(int itemID);
 @property(nonatomic, retain) NSMenuItem *pinShotItem;
 @property(nonatomic, retain) NSImage *activeImage;
 @property(nonatomic, retain) NSImage *pausedImage;
-- (void)statusItemClicked:(id)sender;
 - (void)menuItemSelected:(id)sender;
 - (void)updateFlowPaused:(BOOL)flowPaused
                  running:(BOOL)running
@@ -24,13 +23,6 @@ extern void dkstSystemTrayMenuSelected(int itemID);
 @end
 
 @implementation DKSTSystemTrayController
-
-- (void)statusItemClicked:(id)sender {
-  NSEvent *event = NSApp.currentEvent;
-  if (event.type == NSEventTypeLeftMouseDown) {
-    [self.statusItem popUpStatusItemMenu:self.menu];
-  }
-}
 
 - (void)menuItemSelected:(NSMenuItem *)sender {
   dkstSystemTrayMenuSelected((int)sender.tag);
@@ -105,9 +97,6 @@ void *dkstSystemTrayCreate(const unsigned char *activeIconBytes,
           DKSTTemplateImage(pausedIconBytes, pausedIconLength);
 
       NSButton *button = controller.statusItem.button;
-      button.target = controller;
-      button.action = @selector(statusItemClicked:);
-      [button sendActionOn:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown];
       button.image = controller.activeImage;
 
       controller.menu =
@@ -127,6 +116,7 @@ void *dkstSystemTrayCreate(const unsigned char *activeIconBytes,
       [controller.menu addItem:controller.flowToggleItem];
       [controller.menu addItem:[NSMenuItem separatorItem]];
       [controller.menu addItem:DKSTMenuItem(@"Quit", 4, controller)];
+      controller.statusItem.menu = controller.menu;
     }
   };
   if ([NSThread isMainThread]) {

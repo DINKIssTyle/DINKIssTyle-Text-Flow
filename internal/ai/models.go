@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -44,9 +45,13 @@ type rawModel struct {
 }
 
 func modelAPIBase(endpoint string) string {
+	return modelAPIBaseForProvider(ProviderOpenAI, endpoint)
+}
+
+func modelAPIBaseForProvider(provider, endpoint string) string {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
-		endpoint = DefaultEndpoint
+		endpoint = DefaultEndpointForProvider(provider)
 	}
 	if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
 		endpoint = "http://" + endpoint
@@ -58,9 +63,11 @@ func modelAPIBase(endpoint string) string {
 		"/api/v1/models",
 		"/api/v1/chat",
 		"/api/v1",
+		"/admin/api/models",
 		"/v1/models/unload",
 		"/v1/models/load",
 		"/v1/models",
+		"/v1/messages",
 		"/v1/chat/completions",
 		"/chat/completions",
 		"/v1",
@@ -73,15 +80,19 @@ func modelAPIBase(endpoint string) string {
 }
 
 func ModelsEndpoint(provider, endpoint string) string {
-	base := modelAPIBase(endpoint)
-	if strings.EqualFold(strings.TrimSpace(provider), ProviderLMStudio) {
+	base := modelAPIBaseForProvider(provider, endpoint)
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case ProviderLMStudio:
 		return base + "/api/v1/models"
+	case ProviderOMLX:
+		return base + "/admin/api/models"
+	default:
+		return base + "/v1/models"
 	}
-	return base + "/v1/models"
 }
 
 func ModelUnloadEndpoint(provider, endpoint string) string {
-	base := modelAPIBase(endpoint)
+	base := modelAPIBaseForProvider(provider, endpoint)
 	if strings.EqualFold(strings.TrimSpace(provider), ProviderLMStudio) {
 		return base + "/api/v1/models/unload"
 	}
@@ -89,13 +100,35 @@ func ModelUnloadEndpoint(provider, endpoint string) string {
 }
 
 func FetchModels(provider, endpoint, apiKey string) ([]ModelInfo, error) {
-	if strings.EqualFold(strings.TrimSpace(provider), ProviderAppleIntelligence) {
+	normalizedProvider := strings.ToLower(strings.TrimSpace(provider))
+	if normalizedProvider == ProviderAppleIntelligence {
 		return nil, errors.New("Apple Intelligence does not expose a model list")
 	}
-	req, err := newModelsRequest(provider, endpoint, apiKey)
-	if err != nil {
-		return nil, err
+	if normalizedProvider == ProviderOMLX {
+		return fetchOMLXModels(endpoint, apiKey)
 	}
+	return fetchModelsFromURL(normalizedProvider, ModelsEndpoint(normalizedProvider, endpoint), apiKey)
+}
+
+func fetchOMLXModels(endpoint, apiKey string) ([]ModelInfo, error) {
+	base := modelAPIBaseForProvider(ProviderOMLX, endpoint)
+	models, err := fetchModelsFromURL(ProviderOMLX, base+"/admin/api/models", apiKey)
+	if err == nil {
+		return models, nil
+	}
+	fallbackModels, fallbackErr := fetchModelsFromURL(ProviderOMLX, base+"/v1/models", apiKey)
+	if fallbackErr == nil {
+		return fallbackModels, nil
+	}
+	return nil, err
+}
+
+func fetchModelsFromURL(provider, targetURL, apiKey string) ([]ModelInfo, error) {
+	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create model list request: %w", err)
+	}
+	setModelAPIHeaders(req, provider, apiKey)
 
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
@@ -112,7 +145,7 @@ func FetchModels(provider, endpoint, apiKey string) ([]ModelInfo, error) {
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, formatHTTPError("model server returned HTTP", resp.StatusCode, body)
 	}
-	models, err := parseModelList(body)
+	models, err := parseModelListForProvider(provider, body)
 	if err != nil {
 		return nil, fmt.Errorf("parse model list: %w", err)
 	}
@@ -120,11 +153,15 @@ func FetchModels(provider, endpoint, apiKey string) ([]ModelInfo, error) {
 }
 
 func UnloadModel(provider, endpoint, apiKey, instanceID string) error {
+	normalizedProvider := strings.ToLower(strings.TrimSpace(provider))
+	if normalizedProvider == ProviderAnthropic {
+		return errors.New("Anthropic cloud models do not support unloading")
+	}
 	instanceID = strings.TrimSpace(instanceID)
 	if instanceID == "" {
 		return errors.New("model instance ID is required")
 	}
-	req, err := newUnloadModelRequest(provider, endpoint, apiKey, instanceID)
+	req, err := newUnloadModelRequest(normalizedProvider, endpoint, apiKey, instanceID)
 	if err != nil {
 		return err
 	}
@@ -156,35 +193,59 @@ func newModelsRequest(provider, endpoint, apiKey string) (*http.Request, error) 
 func newUnloadModelRequest(
 	provider, endpoint, apiKey, instanceID string,
 ) (*http.Request, error) {
+	normalizedProvider := strings.ToLower(strings.TrimSpace(provider))
+	if normalizedProvider == ProviderOMLX {
+		base := modelAPIBaseForProvider(ProviderOMLX, endpoint)
+		targetURL := base + "/admin/api/models/" + url.PathEscape(instanceID) + "/unload"
+		req, err := http.NewRequest(http.MethodPost, targetURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("create model unload request: %w", err)
+		}
+		setModelAPIHeaders(req, normalizedProvider, apiKey)
+		return req, nil
+	}
 	payload, err := json.Marshal(map[string]string{"instance_id": instanceID})
 	if err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequest(
 		http.MethodPost,
-		ModelUnloadEndpoint(provider, endpoint),
+		ModelUnloadEndpoint(normalizedProvider, endpoint),
 		bytes.NewReader(payload),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create model unload request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	setModelAPIHeaders(req, provider, apiKey)
+	setModelAPIHeaders(req, normalizedProvider, apiKey)
 	return req, nil
 }
 
 func setModelAPIHeaders(req *http.Request, provider, apiKey string) {
+	normalizedProvider := strings.ToLower(strings.TrimSpace(provider))
 	apiKey = strings.TrimSpace(apiKey)
+	if normalizedProvider == ProviderAnthropic {
+		req.Header.Set("anthropic-version", AnthropicAPIVersion)
+		if apiKey != "" {
+			req.Header.Set("x-api-key", apiKey)
+		}
+		return
+	}
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 		return
 	}
-	if strings.EqualFold(strings.TrimSpace(provider), ProviderLMStudio) {
+	if normalizedProvider == ProviderLMStudio {
 		req.Header.Set("Authorization", "Bearer lm-studio")
 	}
 }
 
 func parseModelList(body []byte) ([]ModelInfo, error) {
+	return parseModelListForProvider("", body)
+}
+
+func parseModelListForProvider(provider string, body []byte) ([]ModelInfo, error) {
+	normalizedProvider := strings.ToLower(strings.TrimSpace(provider))
 	var list rawModelList
 	if err := json.Unmarshal(body, &list); err != nil {
 		var direct []rawModel
@@ -218,6 +279,12 @@ func parseModelList(body []byte) ([]ModelInfo, error) {
 			state == "active" ||
 			state == "ready" ||
 			state == "resident"
+		if normalizedProvider == ProviderAnthropic {
+			loaded = false
+			instanceID = ""
+		} else if normalizedProvider == ProviderOMLX && loaded && instanceID == "" {
+			instanceID = id
+		}
 		result = append(result, ModelInfo{
 			ID:          id,
 			DisplayName: displayName,

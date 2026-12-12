@@ -69,6 +69,12 @@ done
 cd "$ROOT_DIR"
 export GOOS=darwin
 export CGO_ENABLED=1
+# Use the app's deployment target for tests as well as the later Wails build.
+# Otherwise the current SDK can produce objects targeting the host OS while
+# Go's test linker targets an older macOS, generating one warning per object.
+export MACOSX_DEPLOYMENT_TARGET=12.0
+export CGO_CFLAGS="${CGO_CFLAGS:--O2 -g} -mmacosx-version-min=12.0"
+export CGO_LDFLAGS="${CGO_LDFLAGS:--O2 -g} -mmacosx-version-min=12.0"
 
 for tool in go npm xcrun lipo security codesign xattr; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -157,7 +163,7 @@ else
   fi
 fi
 
-go test ./...
+go test -ldflags="-extldflags=-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" ./...
 
 trap cleanup_incomplete_app EXIT
 

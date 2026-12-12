@@ -56,7 +56,7 @@ func (a *App) lastTTSAudioSnapshot() []byte {
 	return data
 }
 
-// ReplayLastTTSAudio plays the most recently completed local Supertonic WAV.
+// ReplayLastTTSAudio plays the most recently completed synthesized WAV.
 func (a *App) ReplayLastTTSAudio() error {
 	data := a.lastTTSAudioSnapshot()
 	if len(data) == 0 {
@@ -82,7 +82,7 @@ func (a *App) ReplayLastTTSAudio() error {
 	return nil
 }
 
-// SaveLastTTSAudio saves the most recently completed local Supertonic WAV.
+// SaveLastTTSAudio saves the most recently completed synthesized WAV.
 // It returns false when the save dialog is cancelled.
 func (a *App) SaveLastTTSAudio(language string) (bool, error) {
 	data := a.lastTTSAudioSnapshot()
