@@ -3,8 +3,6 @@ package ai
 import (
 	"runtime"
 	"strings"
-
-	"dkst-text-flow/internal/phonon"
 )
 
 const (
@@ -61,7 +59,7 @@ type Settings struct {
 
 	// TTS Settings
 	TTSEnabled          bool    `json:"ttsEnabled"`
-	TTSEngine           string  `json:"ttsEngine"`           // "os", "supertonic3", or "phonon"
+	TTSEngine           string  `json:"ttsEngine"`           // "os" or "supertonic3"
 	TTSEndpoint         string  `json:"ttsEndpoint"`         // e.g., "http://localhost:7788"
 	TTSVoice            string  `json:"ttsVoice"`            // e.g., "default" or "M1", "F1", etc.
 	TTSOSVoice          string  `json:"ttsOsVoice"`          // OS-specific persistent voice identifier
@@ -70,9 +68,7 @@ type Settings struct {
 	TTSShortcut         string  `json:"ttsShortcut"`         // Hotkey for TTS reading
 	TTSShowAudioActions bool    `json:"ttsShowAudioActions"` // Show replay/save controls for synthesized audio
 	TTSSpeed            float64 `json:"ttsSpeed"`            // Speech speed factor (0.7 - 2.0)
-	TTSPhononLanguage   string  `json:"ttsPhononLanguage"`
-	TTSPhononSpeed      int     `json:"ttsPhononSpeed"`
-	TTSSteps            int     `json:"ttsSteps"` // Number of denoising steps (5 - 12)
+	TTSSteps            int     `json:"ttsSteps"`            // Number of denoising steps (5 - 12)
 }
 
 type ContextKind string
@@ -147,7 +143,6 @@ func DefaultSettings() Settings {
 		TTSShowAudioActions: true,
 		TTSSpeed:            1.05,
 		TTSSteps:            8,
-		TTSPhononLanguage:   "en",
 	}
 }
 
@@ -204,18 +199,8 @@ func NormalizeSettings(settings Settings) Settings {
 	if settings.TTSEngine == "" {
 		settings.TTSEngine = "os"
 	}
-	if settings.TTSEngine != "os" && settings.TTSEngine != "supertonic3" && settings.TTSEngine != "phonon" {
+	if settings.TTSEngine != "os" && settings.TTSEngine != "supertonic3" {
 		settings.TTSEngine = "os"
-	}
-
-	if !phonon.SupportsLanguage(settings.TTSPhononLanguage) {
-		settings.TTSPhononLanguage = "en"
-	}
-	if settings.TTSPhononSpeed < -5 {
-		settings.TTSPhononSpeed = -5
-	}
-	if settings.TTSPhononSpeed > 5 {
-		settings.TTSPhononSpeed = 5
 	}
 
 	settings.TTSEndpoint = strings.TrimSpace(settings.TTSEndpoint)

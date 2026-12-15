@@ -17,7 +17,6 @@ import (
 	"dkst-text-flow/internal/hotkey"
 	"dkst-text-flow/internal/loginitem"
 	"dkst-text-flow/internal/ocr"
-	"dkst-text-flow/internal/phonon"
 	"dkst-text-flow/internal/platform"
 	"dkst-text-flow/internal/speech"
 	"dkst-text-flow/internal/storage"
@@ -31,6 +30,8 @@ const (
 	aiSettingsKey       = "ai.settings"
 	aiPromptSettingsKey = "ai.prompt.settings"
 	generalSettingsKey  = "general.settings"
+
+	supertonicIdleUnloadDelay = 30 * time.Second
 )
 
 const (
@@ -104,8 +105,6 @@ type App struct {
 	ttsCancel               context.CancelFunc
 	ttsActiveID             uint64
 	ttsMu                   sync.Mutex
-	phononMu                sync.Mutex
-	phononService           *phonon.Service
 	ttsSynthesisMu          sync.Mutex
 	ttsAudioMu              sync.RWMutex
 	lastTTSAudio            []byte
@@ -146,9 +145,12 @@ type App struct {
 	cachedOCREnabled        bool
 	cachedPinShotEnabled    bool
 	trayManager             *tray.Manager
-	supertonicEngine        *ai.SupertonicEngine
-	supertonicEngineMu      sync.Mutex
-	menuIcon                []byte
+	supertonicEngine         *ai.SupertonicEngine
+	supertonicEngineMu       sync.Mutex
+	supertonicIdleTimer      *time.Timer
+	supertonicIdleGeneration uint64
+	supertonicIdleTimeout    time.Duration
+	menuIcon                 []byte
 	pausedMenuIcon          []byte
 }
 
@@ -217,15 +219,7 @@ func (a *App) ServiceShutdown() error {
 	flowengine.Stop()
 	a.StopSpeaking()
 	ai.CancelTTSModelDownload()
-	a.ClosePhononInstaller()
-	a.ttsSynthesisMu.Lock()
-	a.supertonicEngineMu.Lock()
-	if a.supertonicEngine != nil {
-		a.supertonicEngine.Destroy()
-		a.supertonicEngine = nil
-	}
-	a.supertonicEngineMu.Unlock()
-	a.ttsSynthesisMu.Unlock()
+	a.unloadSupertonicEngine()
 	a.clearLastTTSAudio()
 
 	if a.store == nil {
@@ -651,6 +645,7 @@ func (a *App) SaveApplicationSettings(general GeneralSettings, settings ai.Setti
 	a.refreshTrayFeatureFlags()
 	a.configureGlobalShortcuts()
 	a.reconcileFlowStatus(false)
+	a.reconcileSupertonicEngineForSettings(normalizedAI)
 	if appInst := application.Get(); appInst != nil {
 		appInst.Event.Emit("general:settings-updated", normalizedGeneral)
 		appInst.Event.Emit("ai:settings-updated", normalizedAI)
@@ -866,6 +861,7 @@ func (a *App) SaveAISettings(settings ai.Settings) (ai.Settings, error) {
 	a.refreshTrayFeatureFlags()
 	a.configureGlobalShortcuts()
 	a.reconcileFlowStatus(false)
+	a.reconcileSupertonicEngineForSettings(normalized)
 	if appInst := application.Get(); appInst != nil {
 		appInst.Event.Emit("ai:settings-updated", normalized)
 	}
@@ -1321,6 +1317,7 @@ func (a *App) speakWithSettings(text string, settings ai.Settings, requireEnable
 
 	switch settings.TTSEngine {
 	case "os":
+		a.unloadSupertonicEngine()
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -1337,34 +1334,6 @@ func (a *App) speakWithSettings(text string, settings ai.Settings, requireEnable
 			_ = cmd.Wait()
 			a.finishSpeaking(id, cmd)
 		}(speechID, cmd)
-
-	case "phonon":
-		a.ttsSynthesisMu.Lock()
-		defer a.ttsSynthesisMu.Unlock()
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		service, err := a.getPhononService()
-		if err != nil {
-			return err
-		}
-		data, err := service.Synthesize(ctx, text, settings.TTSPhononLanguage, settings.TTSPhononSpeed)
-		if err != nil {
-			return fmt.Errorf("Phonon: %w", err)
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		path, err := writeTemporaryTTSAudio(data)
-		if err != nil {
-			return err
-		}
-		a.setLastTTSAudio(data)
-		if err := a.startTemporaryTTSAudioPlayback(ctx, speechID, path); err != nil {
-			a.clearLastTTSAudio()
-			return err
-		}
-		playbackStarted = true
 
 	case "supertonic3":
 		if err := ctx.Err(); err != nil {
@@ -1388,6 +1357,7 @@ func (a *App) speakWithSettings(text string, settings ai.Settings, requireEnable
 
 		// Initialize local engine if not loaded yet
 		a.supertonicEngineMu.Lock()
+		a.cancelSupertonicIdleUnloadLocked()
 		if a.supertonicEngine == nil {
 			engine, err := ai.LoadSupertonicEngine(supertonicDir)
 			if err != nil {
@@ -1398,6 +1368,7 @@ func (a *App) speakWithSettings(text string, settings ai.Settings, requireEnable
 		}
 		engine := a.supertonicEngine
 		a.supertonicEngineMu.Unlock()
+		defer a.scheduleSupertonicIdleUnload()
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -1461,6 +1432,74 @@ func (a *App) speakWithSettings(text string, settings ai.Settings, requireEnable
 	}
 
 	return nil
+}
+
+func (a *App) supertonicIdleDelay() time.Duration {
+	if a.supertonicIdleTimeout > 0 {
+		return a.supertonicIdleTimeout
+	}
+	return supertonicIdleUnloadDelay
+}
+
+func (a *App) cancelSupertonicIdleUnloadLocked() {
+	a.supertonicIdleGeneration++
+	if a.supertonicIdleTimer != nil {
+		a.supertonicIdleTimer.Stop()
+		a.supertonicIdleTimer = nil
+	}
+}
+
+func (a *App) scheduleSupertonicIdleUnload() {
+	a.supertonicEngineMu.Lock()
+	if a.supertonicEngine == nil {
+		a.supertonicEngineMu.Unlock()
+		return
+	}
+	a.supertonicIdleGeneration++
+	generation := a.supertonicIdleGeneration
+	if a.supertonicIdleTimer != nil {
+		a.supertonicIdleTimer.Stop()
+	}
+	delay := a.supertonicIdleDelay()
+	a.supertonicIdleTimer = time.AfterFunc(delay, func() {
+		a.unloadSupertonicEngineIfGeneration(generation)
+	})
+	a.supertonicEngineMu.Unlock()
+}
+
+func (a *App) unloadSupertonicEngineIfGeneration(generation uint64) {
+	a.ttsSynthesisMu.Lock()
+	defer a.ttsSynthesisMu.Unlock()
+
+	a.supertonicEngineMu.Lock()
+	defer a.supertonicEngineMu.Unlock()
+	if a.supertonicIdleGeneration != generation {
+		return
+	}
+	a.supertonicIdleTimer = nil
+	if a.supertonicEngine != nil {
+		a.supertonicEngine.Destroy()
+		a.supertonicEngine = nil
+	}
+}
+
+func (a *App) unloadSupertonicEngine() {
+	a.ttsSynthesisMu.Lock()
+	defer a.ttsSynthesisMu.Unlock()
+
+	a.supertonicEngineMu.Lock()
+	defer a.supertonicEngineMu.Unlock()
+	a.cancelSupertonicIdleUnloadLocked()
+	if a.supertonicEngine != nil {
+		a.supertonicEngine.Destroy()
+		a.supertonicEngine = nil
+	}
+}
+
+func (a *App) reconcileSupertonicEngineForSettings(settings ai.Settings) {
+	if !settings.TTSEnabled || settings.TTSEngine != "supertonic3" {
+		a.unloadSupertonicEngine()
+	}
 }
 
 func (a *App) StopSpeaking() {

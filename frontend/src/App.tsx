@@ -3,7 +3,6 @@ import ReactMarkdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
 import remarkGfm from 'remark-gfm';
 import './App.css';
-import PhononSettings, { phononTestText } from './PhononSettings';
 import appIcon from './assets/images/appicon.png';
 import { createTranslator, languageOptions, normalizeLanguage, Translator, Language, TranslationKey } from './i18n';
 import {
@@ -2041,8 +2040,6 @@ function MainApp({ hudMode }: { hudMode: 'ai' | 'ocr' | null }) {
             ttsShowAudioActions: settings?.ttsShowAudioActions ?? true,
             ttsSpeed: settings?.ttsSpeed || 1.05,
             ttsSteps: settings?.ttsSteps || 8,
-            ttsPhononLanguage: settings?.ttsPhononLanguage || 'en',
-            ttsPhononSpeed: Math.max(-5, Math.min(5, Number(settings?.ttsPhononSpeed) || 0)),
         } as any;
     }
 
@@ -2163,7 +2160,7 @@ function MainApp({ hudMode }: { hudMode: 'ai' | 'ocr' | null }) {
         }
         setError('');
         try {
-            await TestSpeak(currentSettings.ttsEngine === "phonon" ? (phononTestText[currentSettings.ttsPhononLanguage] || phononTestText.en) : "Hello! 안녕하세요. DKST Text Flow TTS 테스트입니다.", currentSettings);
+            await TestSpeak("Hello! 안녕하세요. DKST Text Flow TTS 테스트입니다.", currentSettings);
         } catch (err) {
             setError(String(err));
             alert(err);
@@ -2584,7 +2581,7 @@ function MainApp({ hudMode }: { hudMode: 'ai' | 'ocr' | null }) {
             .then(() => {
                 if (
                     ttsGeneration === aiTTSGenerationRef.current &&
-                    (settings.ttsEngine === 'supertonic3' || settings.ttsEngine === 'phonon')
+                    settings.ttsEngine === 'supertonic3'
                 ) {
                     setAITTSAudioReady(true);
                 }
@@ -4289,7 +4286,6 @@ function MainApp({ hudMode }: { hudMode: 'ai' | 'ocr' | null }) {
                                             >
                                                 <option value="os">{t('osTts')}</option>
                                                 <option value="supertonic3">{t('supertonic3')}</option>
-                                                <option value="phonon">Phonon</option>
                                             </select>
                                         </label>
                                         <label>
@@ -4342,10 +4338,6 @@ function MainApp({ hudMode }: { hudMode: 'ai' | 'ocr' | null }) {
                                             </label>
                                             {osVoicesError && <span className="field-hint">{t('osVoicesLoadFailed')}</span>}
                                         </div>
-                                    )}
-
-                                    {aiSettings.ttsEngine === 'phonon' && (
-                                        <PhononSettings settings={aiSettings} language={language} onChange={updateAITTSSettings} />
                                     )}
 
                                     {/* @ts-ignore */}
